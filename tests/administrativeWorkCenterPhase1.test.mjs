@@ -143,7 +143,7 @@ test("la pantalla reutiliza el cálculo y no vuelve a descontar parciales", () =
   assert.match(liquidationPageSource, /calculateOwnerLiquidation\(/);
   assert.match(liquidationPageSource, /totalRentaProp = liquidation\.totalCollectedRent/);
   assert.match(liquidationPageSource, /totalComisionesMes = liquidation\.totalCommissionAccrued/);
-  assert.match(liquidationPageSource, /balanceEmporio = liquidation\\.netBeforePayments/);
+  assert.match(liquidationPageSource, /balanceEmporio = liquidation\.netBeforePayments/);
   assert.doesNotMatch(liquidationPageSource, /pendienteTotal\s*-\s*yaAbonado/);
   assert.doesNotMatch(liquidationPageSource, /calcPendienteMes\(propietarioPago\.email\)\s*-\s*pagoYaAbonado/);
 });
