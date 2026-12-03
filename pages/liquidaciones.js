@@ -1409,8 +1409,8 @@ export default function Liquidaciones() {
           : pagosMesPDF.find(p => p.property_name === prop.name);
         const cobradoEnCorte = pago && paymentCollectedInPeriod(pago, periodKey);
         const com = cobradoEnCorte && c ? administrationCommissionForPeriod(c, propertyExpenses, periodKey) : 0;
-        const pagoMesSiguiente = pago?.status === "pagado" && !cobradoEnCorte;
-        const estado = pago ? (cobradoEnCorte ? "Pagado" : pagoMesSiguiente ? "Cobrado otro mes" : pago.status === "atrasado" ? "Atrasado" : "Pendiente") : "Sin contrato / cobro";
+        const pagadoFueraCorte = pago?.status === "pagado" && !cobradoEnCorte;
+        const estado = pago ? (cobradoEnCorte ? "Pagado" : pagadoFueraCorte ? "Fuera del corte" : pago.status === "atrasado" ? "Atrasado" : "Pendiente") : "Sin contrato / cobro";
         return [
           prop.name,
           c?.tenant_name || "—",
@@ -1418,7 +1418,7 @@ export default function Liquidaciones() {
           cobradoEnCorte ? fmt(com) : "—",
           cobradoEnCorte ? fmt((pago.amount || 0) - com) : "—",
           pago?.due_date ? fmtFecha(pago.due_date) : (c ? `Día ${c.payment_day}` : "—"),
-          pago?.payment_date ? fmtFecha(pago.payment_date) : (pago?.status === "pagado" ? "Sin fecha real" : "—"),
+          cobradoEnCorte ? fmtFecha(pago.payment_date) : "—",
           estado,
         ];
       }),
@@ -1427,13 +1427,36 @@ export default function Liquidaciones() {
         if (data.section === "body" && data.column.index === 7) {
           if (data.cell.raw === "Pagado") { data.cell.styles.textColor = [6, 95, 70]; data.cell.styles.fontStyle = "bold"; }
           if (data.cell.raw === "Atrasado") { data.cell.styles.textColor = [185, 28, 60]; data.cell.styles.fontStyle = "bold"; }
-          if (data.cell.raw === "Pendiente" || data.cell.raw === "Cobrado otro mes") { data.cell.styles.textColor = [146, 64, 14]; data.cell.styles.fontStyle = "bold"; }
+          if (data.cell.raw === "Pendiente" || data.cell.raw === "Fuera del corte") { data.cell.styles.textColor = [146, 64, 14]; data.cell.styles.fontStyle = "bold"; }
         }
       },
       margin: tableMargin,
     });
     y = doc.lastAutoTable.finalY + 12;
     if (y > 230) { doc.addPage(); y = 15; }
+
+    // Renta vencida en otro periodo pero recibida en este mes: aparece
+    // únicamente en el corte del cobro real, nunca en el de vencimiento.
+    const cobrosRezagoEnCorte = (pagosFrescos || []).filter(p =>
+      paymentCollectedInPeriod(p, periodKey) && !(p.due_date || "").startsWith(periodKey)
+    );
+    if (cobrosRezagoEnCorte.length > 0) {
+      y = sectionTitle("Rentas anteriores cobradas en este periodo", y);
+      autoTable(doc, {
+        startY: y,
+        head: [["Propiedad", "Venció", "Se cobró", "Renta", "Administración", "Líquido"]],
+        body: cobrosRezagoEnCorte.map(p => {
+          const c = contratosProp.find(row => row.id === p.contract_id);
+          const com = c ? administrationCommissionForPeriod(c, propertyExpenses, periodKey) : 0;
+          return [c?.property_name || p.property_name || "—", fmtFecha(p.due_date), fmtFecha(p.payment_date),
+            fmt(p.amount), fmt(com), fmt((p.amount || 0) - com)];
+        }),
+        styles: { fontSize: 8, cellPadding: 3 }, headStyles: headStyle,
+        alternateRowStyles: altRow, margin: tableMargin,
+      });
+      y = doc.lastAutoTable.finalY + 12;
+      if (y > 230) { doc.addPage(); y = 15; }
+    }
 
     if (movimientosExtraordinarios.length > 0) {
       y = sectionTitle("Movimientos extraordinarios del corte", y);
