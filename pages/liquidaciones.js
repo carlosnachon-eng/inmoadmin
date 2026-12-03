@@ -10,6 +10,8 @@ import {
   calculateOwnerLiquidation,
   contractActiveInPeriod,
   maintenanceOwnerBalance,
+  maintenanceAlreadyInExpenses,
+  paymentCollectedInPeriod,
   paymentReceivedByEmporio,
   selectContractsForPeriod,
 } from "../lib/operaciones/ownerLiquidation";
@@ -379,6 +381,8 @@ export default function Liquidaciones() {
     if (ticket.payer !== "propietario") return false;
     if (!ticket.charged_amount || ticket.charged_amount <= 0) return false;
     if (ticket.descontado_de_liquidacion) return false;
+    // No volver a presentar como pendiente lo ya imputado en gastos operativos.
+    if (maintenanceAlreadyInExpenses(ticket, propertyExpenses, tickets)) return false;
     return saldoTicketMantenimiento(ticket) > 0;
   };
 
@@ -433,8 +437,7 @@ export default function Liquidaciones() {
     if (soloRentasPagadas) {
       contratosProp = contratosProp.filter(c => payments.some(p =>
         p.contract_id === c.id &&
-        p.status === "pagado" &&
-        (p.due_date || "").startsWith(periodo)
+        paymentCollectedInPeriod(p, periodo)
       ));
     }
     const contractIds = contratosProp.map(c => c.id);
@@ -1067,10 +1070,7 @@ export default function Liquidaciones() {
     const contractIds = contratosProp.map(c => c.id);
     const { data: pagosMesCalc } = await supabase.from("payments").select("*").in("contract_id", contractIds.length > 0 ? contractIds : ["none"]);
     const pagosPagadosMes = (pagosMesCalc || []).filter(p => {
-      if (p.status !== "pagado") return false;
-      if (!p.due_date) return false;
-      const d = new Date(p.due_date + "T12:00:00");
-      return d.getMonth() === (mesNumCorte - 1) && d.getFullYear() === anioCorte;
+      return paymentCollectedInPeriod(p, periodKey);
     });
     const liquidation = calculateOwnerLiquidation({
       ownerEmail,
@@ -1125,7 +1125,7 @@ export default function Liquidaciones() {
     // sólo corresponde al dinero que pasó físicamente por Emporio.
     const totalComisionesMes = liquidation.totalCommissionAccrued;
     const totalComisionRetenible = liquidation.totalCommission;
-    const ticketsMantProp = ticketsProp.filter(t => t.payer === "propietario" && t.charged_amount > 0 && t.descontado_de_liquidacion);
+    const ticketsMantProp = ticketsProp.filter(t => t.payer === "propietario" && t.charged_amount > 0 && t.descontado_de_liquidacion && !maintenanceAlreadyInExpenses(t, propertyExpenses, tickets));
     const costoMantPropTotal = ticketsMantProp.reduce((a, t) => a + (t.charged_amount || 0), 0);
     const anticipoMantProp   = ticketsMantProp.reduce((a, t) => a + (t.advance_amount || 0), 0);
     const costoMantProp = liquidation.totalDiscountedMaintenance;
@@ -1205,7 +1205,7 @@ export default function Liquidaciones() {
       const d = new Date(p.due_date + "T12:00:00");
       return d.getMonth() === (mesNumCorte - 1) && d.getFullYear() === anioCorte;
     });
-    const numPagados = pagosTotalesMesResumen.filter(p => p.status === "pagado").length;
+    const numPagados = pagosTotalesMesResumen.filter(p => paymentCollectedInPeriod(p, periodKey)).length;
     let lineY = y + 14;
     if (rentaDirecta > 0) {
       doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(74, 74, 74);
@@ -1400,22 +1400,23 @@ export default function Liquidaciones() {
     });
     autoTable(doc, {
       startY: y,
-      head: [["Propiedad", "Inquilino", "Renta", "Comisión", "Líquido", "Vence", "Pagado el", "Estado"]],
+      head: [["Propiedad", "Inquilino", "Renta pactada", "Comisión", "Líquido cobrado", "Vence", "Pagado el", "Estado"]],
       body: propsProp.map(prop => {
         const c = contratosProp.find(c => c.property_name === prop.name);
-        const com = c ? administrationCommissionForPeriod(c, propertyExpenses, periodKey) : 0;
-        // La relación financiera estable es el contrato. El nombre de la propiedad
-        // puede contener errores históricos o haber cambiado después de crear pagos.
+        // La relación financiera estable es el contrato; el nombre puede variar.
         const pago = c
           ? pagosMesPDF.find(p => p.contract_id === c.id)
           : pagosMesPDF.find(p => p.property_name === prop.name);
-        const estado = pago ? (pago.status === "pagado" ? "Pagado" : pago.status === "atrasado" ? "Atrasado" : "Pendiente") : "—";
+        const cobradoEnCorte = pago && paymentCollectedInPeriod(pago, periodKey);
+        const com = cobradoEnCorte && c ? administrationCommissionForPeriod(c, propertyExpenses, periodKey) : 0;
+        const pagoMesSiguiente = pago?.status === "pagado" && !cobradoEnCorte;
+        const estado = pago ? (cobradoEnCorte ? "Pagado" : pagoMesSiguiente ? "Cobrado otro mes" : pago.status === "atrasado" ? "Atrasado" : "Pendiente") : "Sin contrato / cobro";
         return [
           prop.name,
           c?.tenant_name || "—",
           fmt(prop.rent_amount),
-          fmt(com),
-          fmt((prop.rent_amount || 0) - com),
+          cobradoEnCorte ? fmt(com) : "—",
+          cobradoEnCorte ? fmt((pago.amount || 0) - com) : "—",
           pago?.due_date ? fmtFecha(pago.due_date) : (c ? `Día ${c.payment_day}` : "—"),
           pago?.payment_date ? fmtFecha(pago.payment_date) : (pago?.status === "pagado" ? "Sin fecha real" : "—"),
           estado,
@@ -1426,7 +1427,7 @@ export default function Liquidaciones() {
         if (data.section === "body" && data.column.index === 7) {
           if (data.cell.raw === "Pagado") { data.cell.styles.textColor = [6, 95, 70]; data.cell.styles.fontStyle = "bold"; }
           if (data.cell.raw === "Atrasado") { data.cell.styles.textColor = [185, 28, 60]; data.cell.styles.fontStyle = "bold"; }
-          if (data.cell.raw === "Pendiente") { data.cell.styles.textColor = [146, 64, 14]; data.cell.styles.fontStyle = "bold"; }
+          if (data.cell.raw === "Pendiente" || data.cell.raw === "Cobrado otro mes") { data.cell.styles.textColor = [146, 64, 14]; data.cell.styles.fontStyle = "bold"; }
         }
       },
       margin: tableMargin,
@@ -1505,6 +1506,7 @@ export default function Liquidaciones() {
       body: todosTicketsPDF.length > 0 ? todosTicketsPDF.map(t => {
         const descuento = (() => {
           if (t.payer !== "propietario" || !t.charged_amount || t.charged_amount <= 0) return "—";
+          if (maintenanceAlreadyInExpenses(t, propertyExpenses, tickets)) return "Incluido en gastos";
           if (t._esPendienteAnterior) return "Se descuenta en este corte";
           if (t.descontado_de_liquidacion) return "Descontado";
           return "Pendiente prox. corte";
