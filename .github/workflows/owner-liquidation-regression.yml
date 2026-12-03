@@ -1,0 +1,29 @@
+name: Owner liquidation regression
+
+on:
+  pull_request:
+    paths:
+      - 'lib/operaciones/ownerLiquidation.js'
+      - 'pages/liquidaciones.js'
+      - 'tests/ownerReportCashPeriod.test.mjs'
+      - 'tests/ownerLiquidationCarryover.test.mjs'
+      - 'tests/ownerPendingAdjustmentCarryover.test.mjs'
+      - 'tests/administrativeWorkCenterPhase1.test.mjs'
+  push:
+    branches: [main]
+    paths:
+      - 'lib/operaciones/ownerLiquidation.js'
+      - 'pages/liquidaciones.js'
+      - 'tests/ownerReportCashPeriod.test.mjs'
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Owner liquidation and operational read-only tests
+        run: |
+          node --test tests/ownerReportCashPeriod.test.mjs tests/ownerLiquidationCarryover.test.mjs tests/ownerPendingAdjustmentCarryover.test.mjs tests/administrativeWorkCenterPhase1.test.mjs
