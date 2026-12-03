@@ -1490,27 +1490,42 @@ export default function Liquidaciones() {
           const fechaPago = new Date(l.payment_date + "T12:00:00");
           return fechaPago <= ultimoDiaMes;
         }).sort((a, b) => {
-          if (a.period_description !== b.period_description) {
-            return (a.period_description || "").localeCompare(b.period_description || "");
-          }
-          if (a.status === "pagado_parcial" && b.status === "pagado") return -1;
-          if (a.status === "pagado" && b.status === "pagado_parcial") return 1;
-          return new Date(a.payment_date) - new Date(b.payment_date);
+          const mesA = periodoKeyDesdeDescripcion(a.period_description) || "";
+          const mesB = periodoKeyDesdeDescripcion(b.period_description) || "";
+          if (mesA !== mesB) return mesB.localeCompare(mesA);
+          return String(a.payment_date || "").localeCompare(String(b.payment_date || ""));
         });
-        return liqHastaMes.length > 0 ? liqHastaMes.map(l => {
-          const desc = (l.period_description || "").toLowerCase();
-          const mesMes = fechaCorte.toLocaleDateString("es-MX", { month: "long" }).toLowerCase();
-          const esPeriodoReporte = desc.includes(mesMes) && desc.includes(String(anioCorte)) && l.status === "pagado";
+        // Una fila por movimiento, pero la renta y comisión del periodo
+        // se muestran una sola vez (preferentemente en su finiquito).
+        const filaResumenPorPeriodo = new Map();
+        liqHastaMes.forEach((l, i) => {
+          const k = periodoKeyDesdeDescripcion(l.period_description) || l.period_description || "—";
+          const selected = filaResumenPorPeriodo.get(k);
+          if (selected == null || (l.status === "pagado" && liqHastaMes[selected]?.status !== "pagado")) {
+            filaResumenPorPeriodo.set(k, i);
+          }
+        });
+        return liqHastaMes.length > 0 ? liqHastaMes.map((l, i) => {
+          const periodoL = periodoKeyDesdeDescripcion(l.period_description) || l.period_description || "—";
+          const resumenEnEstaFila = filaResumenPorPeriodo.get(periodoL) === i;
+          const tieneFiniquito = liqHastaMes.some(x =>
+            (periodoKeyDesdeDescripcion(x.period_description) || x.period_description || "—") === periodoL && x.status === "pagado"
+          );
+          const variasEntregas = liqHastaMes.filter(x =>
+            (periodoKeyDesdeDescripcion(x.period_description) || x.period_description || "—") === periodoL
+          ).length > 1;
+          const estado = l.status === "pagado"
+            ? (variasEntregas ? "Finiquito" : "Pagado")
+            : l.status === "pagado_parcial" ? (tieneFiniquito ? "Anticipo" : "Parcial")
+            : "Pendiente";
           return [
-          l.period_description || "—", fmt(esPeriodoReporte ? totalRentaProp : l.total_rent), fmt(esPeriodoReporte ? totalComisionesMes : l.total_commission),
-          fmt(esPeriodoReporte ? totalLiqProp : l.amount_paid), fmtFecha(l.payment_date),
-          (() => {
-            const hayPagadoEnPeriodo = liqHastaMes.some(x => x.period_description === l.period_description && x.status === "pagado");
-            if (l.status === "pagado") return hayPagadoEnPeriodo && liqHastaMes.filter(x => x.period_description === l.period_description).length > 1 ? "Finiquito" : "Pagado";
-            if (l.status === "pagado_parcial") return hayPagadoEnPeriodo ? "Anticipo" : "Parcial";
-            return "Pendiente";
-          })()
-        ];
+            l.period_description || "—",
+            resumenEnEstaFila && l.total_rent > 0 ? fmt(l.total_rent) : "—",
+            resumenEnEstaFila && l.total_commission > 0 ? fmt(l.total_commission) : "—",
+            fmt(l.amount_paid),
+            fmtFecha(l.payment_date),
+            estado,
+          ];
         }) : [["Sin liquidaciones registradas", "", "", "", "", ""]];
       })(),
       styles: { fontSize: 8, cellPadding: 3 }, headStyles: headStyle, alternateRowStyles: altRow, margin: tableMargin,
