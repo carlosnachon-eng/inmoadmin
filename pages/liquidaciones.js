@@ -14,6 +14,7 @@ import {
   paymentCollectedInPeriod,
   paymentReceivedByEmporio,
   selectContractsForPeriod,
+  selectContractsForCashPeriod,
 } from "../lib/operaciones/ownerLiquidation";
 
 const fmt = (n) => new Intl.NumberFormat("es-MX", {
@@ -1044,8 +1045,8 @@ export default function Liquidaciones() {
 
     const propsProp = properties.filter(p => p.owner_email === ownerEmail);
     const periodKey = `${anioCorte}-${String(mesNumCorte).padStart(2, "0")}`;
-    const contratosProp = selectContractsForPeriod(contracts, propsProp.map(p => p.name), periodKey)
-      .filter(c => c.status === "activo");
+    const contratosProp = selectContractsForCashPeriod(contracts, propsProp.map(p => p.name), payments, periodKey)
+      .filter(c => c.status === "activo" || payments.some(p => p.contract_id === c.id && paymentCollectedInPeriod(p, periodKey)));
     const liqProp = ownerPayments.filter(l => l.owner_email === ownerEmail);
     const ticketsProp = tickets.filter(t => {
       if (!propsProp.some(p => p.name === t.property_name)) return false;
