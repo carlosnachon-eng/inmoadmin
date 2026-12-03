@@ -4,6 +4,7 @@ import {
   calculateOwnerLiquidation,
   maintenanceAlreadyInExpenses,
   paymentCollectedInPeriod,
+  selectContractsForCashPeriod,
 } from "../lib/operaciones/ownerLiquidation.js";
 
 const ownerEmail = "owner@example.com";
@@ -76,4 +77,15 @@ test("ambiguous duplicate expenses or mismatched descriptions do not silently re
   assert.equal(maintenanceAlreadyInExpenses(tickets[0], [...expenses, { ...expenses[0] }], tickets), false);
   assert.equal(maintenanceAlreadyInExpenses(tickets[0], [{ ...expenses[0], description: "Pintura exterior" }], tickets), false);
   assert.equal(maintenanceAlreadyInExpenses(tickets[0], expenses, [...tickets, { ...tickets[0] }]), false);
+});
+
+test("late rent still belongs to December even if the lease ended on November 30", () => {
+  const oldContract = { ...contracts[1], end_date: "2026-11-30", status: "terminado" };
+  const decemberContracts = selectContractsForCashPeriod([oldContract], ["Departamento 206"], [payment], "2026-12");
+  assert.equal(decemberContracts.length, 1);
+  const result = calculateOwnerLiquidation({ ownerEmail, period: "2026-12",
+    properties, contracts: [oldContract], payments: [payment], ownerPayments: [],
+    propertyExpenses: [], maintenanceTickets: [], cashMovements: [] });
+  assert.equal(result.totalCollectedRent, 5200);
+  assert.equal(result.totalCommission, 520);
 });
