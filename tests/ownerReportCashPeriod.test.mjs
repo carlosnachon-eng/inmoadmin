@@ -170,3 +170,50 @@ test("maintenance reconciled as an expense is not charged twice; direct receipt 
     { ...ticket, recibo_cobro_id: "receipt-1" },
   ] }).totalDiscountedMaintenance, 0);
 });
+
+test("Genova 05 ticket entered in December but executed and paid Nov 30 belongs only to November", () => {
+  const ownerEmail = "adrian@example.com";
+  const properties = [{ name: "Genova 05", owner_email: ownerEmail }];
+  const ticket = { id: "genova-maint", property_name: "Genova 05", payer: "propietario",
+    charged_amount: 2925, advance_paid: false, descontado_de_liquidacion: false,
+    created_at: "2026-12-02T19:59:50Z", owner_liquidation_period: "2026-11",
+    owner_liquidation_note: "Realizado y pagado a proveedor el 30 noviembre; capturado 2 diciembre" };
+  const base = { ownerEmail, properties, contracts: [], payments: [], ownerPayments: [],
+    propertyExpenses: [], maintenanceTickets: [ticket], cashMovements: [] };
+  const nov = calculateOwnerLiquidation({ ...base, period: "2026-11" });
+  const dec = calculateOwnerLiquidation({ ...base, period: "2026-12" });
+  assert.equal(nov.totalDiscountedMaintenance, 2925);
+  assert.equal(dec.totalDiscountedMaintenance, 0);
+  assert.equal(dec.totalPriorMaintenance, 2925);
+  assert.equal(ticket.created_at, "2026-12-02T19:59:50Z");
+  const settled = calculateOwnerLiquidation({ ...base, period: "2026-12",
+    ownerPayments: [{ owner_email: ownerEmail, period_key: "2026-11", status: "pagado", amount_paid: 0 }],
+    maintenanceTickets: [{ ...ticket, descontado_de_liquidacion: true }],
+  });
+  assert.equal(settled.totalPriorMaintenance, 0);
+});
+
+test("Director confirms Adrian November historical opening balance zero without rewriting past payments", () => {
+  const ownerEmail = "adrian@example.com";
+  const base = { ownerEmail, period: "2026-11", properties: [], contracts: [],
+    payments: [], propertyExpenses: [], maintenanceTickets: [], cashMovements: [],
+    ownerPayments: [
+      { owner_email: ownerEmail, period_key: "2026-10", status: "pagado_parcial", amount_paid: 121950 },
+      { owner_email: ownerEmail, period_key: "2026-06", period_description: "Ajuste junio de 2026",
+        status: "pendiente", total_liquid: 575, amount_paid: 0 },
+    ],
+  };
+  const unresolved = calculateOwnerLiquidation(base);
+  assert.equal(unresolved.pendingAdjustmentBalance, 575);
+  const confirmations = [{ owner_email: ownerEmail, period_key: "2026-11",
+    opening_balance: 0, confirmed_by: "Direccion",
+    reason: "Saldo historico conciliado por instruccion expresa de Direccion" }];
+  const confirmed = calculateOwnerLiquidation({ ...base, ownerBalanceConfirmations: confirmations });
+  assert.equal(confirmed.priorBalance, 0);
+  assert.equal(confirmed.pendingAdjustmentBalance, 0);
+  assert.equal(confirmed.confirmedOpeningBalance, 0);
+  const december = calculateOwnerLiquidation({ ...base, period: "2026-12",
+    ownerBalanceConfirmations: confirmations });
+  assert.equal(december.priorBalance, 0);
+  assert.equal(december.pendingAdjustmentBalance, 0);
+});
