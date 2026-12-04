@@ -1555,12 +1555,15 @@ export default function Liquidaciones() {
     ];
     autoTable(doc, {
       startY: y,
-      head: [["Título", "Propiedad", "Quién paga", "Costo", "Estado", "Descuento", "Fecha"]],
+      head: [["Título", "Propiedad", "Quién paga", "Costo", "Estado", "Aplicación", "Alta"]],
       body: todosTicketsPDF.length > 0 ? todosTicketsPDF.map(t => {
         const descuento = (() => {
           if (t.payer !== "propietario" || !t.charged_amount || t.charged_amount <= 0) return "—";
           if (maintenanceAlreadyInExpenses(t, propertyExpenses, tickets)) return "Incluido en gastos";
           if (t._esPendienteAnterior) return "Descontado en corte";
+          if (t.fecha_cobro_propietario || t.recibo_cobro_id) return "Cobrado por separado";
+          if (t.owner_liquidation_period && t.owner_liquidation_period !== String(t.created_at || "").slice(0, 7))
+            return `En corte ${t.owner_liquidation_period}`;
           if (t.descontado_de_liquidacion) return "Descontado";
           return "Descontado en corte";
         })();
@@ -1568,7 +1571,7 @@ export default function Liquidaciones() {
           t.title || "—", t.property_name || "—",
           t.payer === "propietario" ? "Propietario" : t.payer === "inquilino" ? "Inquilino" : "Inmobiliaria",
           t.payer === "propietario" && t.charged_amount > 0 ? fmt(t.charged_amount) : "—",
-          t.status === "cerrado" || t.status === "resuelto" ? "Resuelto" : t.status === "en_proceso" ? "En proceso" : "Abierto",
+          t.status === "cerrado" || t.status === "resuelto" || t.status === "terminado" ? "Terminado" : t.status === "en_proceso" ? "En proceso" : "Abierto",
           descuento,
           fmtFecha(t.created_at)
         ];
@@ -1576,8 +1579,18 @@ export default function Liquidaciones() {
       styles: { fontSize: 8, cellPadding: 3 }, headStyles: headStyle, alternateRowStyles: altRow, margin: tableMargin,
     });
 
+    const ticketsReimputados = todosTicketsPDF.filter(t => t.owner_liquidation_period && t.owner_liquidation_period !== String(t.created_at || "").slice(0, 7));
+    if (ticketsReimputados.length) {
+      y = doc.lastAutoTable.finalY + 6;
+      if (y > 265) { doc.addPage(); y = 16; }
+      doc.setFont("helvetica", "italic"); doc.setFontSize(7.5); doc.setTextColor(90, 90, 90);
+      ticketsReimputados.forEach(t => {
+        doc.text(`${t.property_name}: imputado a ${t.owner_liquidation_period}; registrado en ${String(t.created_at || "").slice(0, 10)}.`, 15, y);
+        y += 5;
+      });
+    }
     if (gastosProp.length > 0) {
-      y = doc.lastAutoTable.finalY + 12;
+      y = ticketsReimputados.length ? y + 7 : doc.lastAutoTable.finalY + 12;
       if (y > 230) { doc.addPage(); y = 15; }
       y = sectionTitle("Gastos Operativos", y);
       autoTable(doc, {
