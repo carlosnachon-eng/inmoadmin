@@ -1527,12 +1527,19 @@ export default function Liquidaciones() {
           const variasEntregas = liqHastaMes.filter(x =>
             (periodoKeyDesdeDescripcion(x.period_description) || x.period_description || "—") === periodoL
           ).length > 1;
-          const estado = l.status === "pagado"
-            ? (variasEntregas ? "Finiquito" : "Pagado")
-            : l.status === "pagado_parcial" ? (tieneFiniquito || /^\s*adelanto\b/i.test(String(l.notes || "")) ? "Anticipo" : "Parcial")
-            : l.status === "pendiente" && /^\s*ajuste\b/i.test(String(l.period_description || ""))
-              ? `Pendiente ${fmt(Math.max(0, (l.total_liquid || 0) - (l.amount_paid || 0)))}`
-              : "Pendiente";
+          const conciliadoEnInicio = ownerBalanceConfirmations.some(row =>
+            row.owner_email === ownerEmail && row.period_key <= periodKey
+            && row.period_key > periodoL && Number(row.opening_balance) === 0
+          );
+          const estado = conciliadoEnInicio && l.status === "pendiente"
+            ? "Conciliado"
+            : l.status === "pagado"
+              ? (variasEntregas ? "Finiquito" : "Pagado")
+              : l.status === "pagado_parcial"
+                ? (tieneFiniquito || /^\s*adelanto\b/i.test(String(l.notes || "")) ? "Anticipo" : "Parcial histórico")
+                : l.status === "pendiente" && /^\s*ajuste\b/i.test(String(l.period_description || ""))
+                  ? `Pendiente ${fmt(Math.max(0, (l.total_liquid || 0) - (l.amount_paid || 0)))}`
+                  : "Pendiente";
           return [
             l.period_description || "—",
             resumenEnEstaFila && l.total_rent > 0 ? fmt(l.total_rent) : "—",
@@ -1545,7 +1552,14 @@ export default function Liquidaciones() {
       })(),
       styles: { fontSize: 8, cellPadding: 3 }, headStyles: headStyle, alternateRowStyles: altRow, margin: tableMargin,
     });
-    y = doc.lastAutoTable.finalY + 12;
+    y = doc.lastAutoTable.finalY + 6;
+    if (ownerBalanceConfirmations.some(row => row.owner_email === ownerEmail && row.period_key === periodKey && Number(row.opening_balance) === 0)) {
+      if (y > 265) { doc.addPage(); y = 16; }
+      doc.setFont("helvetica", "italic"); doc.setFontSize(7.5); doc.setTextColor(85, 85, 85);
+      doc.text("Saldos anteriores conciliados por Direccion. No se trasladan al periodo reportado.", 15, y);
+      y += 6;
+    }
+    y += 6;
     if (y > 230) { doc.addPage(); y = 15; }
 
     y = sectionTitle("Mantenimiento", y);
