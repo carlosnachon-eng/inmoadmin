@@ -16,6 +16,7 @@ import {
   selectContractsForPeriod,
   selectContractsForCashPeriod,
   resolveOwnerCashPeriod,
+  ownerMaintenancePeriod,
 } from "../lib/operaciones/ownerLiquidation";
 import { getOwnerReportPropertyPresentation } from "../lib/operaciones/ownerReportPresentation";
 
@@ -155,6 +156,7 @@ export default function Liquidaciones() {
   const [propertyExpenses, setPropertyExpenses] = useState([]);
   const [tickets, setTickets] = useState([]);
   const [rentCashMovements, setRentCashMovements] = useState([]);
+  const [ownerBalanceConfirmations, setOwnerBalanceConfirmations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState(null);
   const [showModal, setShowModal] = useState(false);
@@ -354,7 +356,7 @@ export default function Liquidaciones() {
 
   const loadData = async () => {
     setLoading(true);
-    const [p, c, pay, op, pe, t, rentCash] = await Promise.all([
+    const [p, c, pay, op, pe, t, rentCash, balanceConfirmations] = await Promise.all([
       supabase.from("properties").select("*").order("name"),
       supabase.from("contracts").select("*").order("created_at", { ascending: false }),
       supabase.from("payments").select("*").order("due_date", { ascending: true }),
@@ -364,6 +366,7 @@ export default function Liquidaciones() {
       supabase.from("cash_movements")
         .select("id, type, category, description, amount, date, reference_id, reference_type, notes")
         .in("category", ["renta_cobrada", "ajuste_propietario", "ajuste_comision_admin"]),
+      supabase.from("owner_balance_confirmations").select("owner_email,period_key,opening_balance,reason,confirmed_by,created_at"),
     ]);
     setProperties(p.data || []);
     setContracts(c.data || []);
@@ -372,6 +375,7 @@ export default function Liquidaciones() {
     setPropertyExpenses(pe.data || []);
     setTickets(t.data || []);
     setRentCashMovements(rentCash.data || []);
+    setOwnerBalanceConfirmations(balanceConfirmations.data || []);
     setLoading(false);
   };
 
@@ -393,11 +397,9 @@ export default function Liquidaciones() {
   const getTicketsPendientesAnteriores = (propNames, anio, mes) => {
     return tickets.filter(t => {
       if (!esTicketMantenimientoPropietarioPendiente(t, propNames)) return false;
-      if (!t.created_at) return false;
-      const d = new Date(t.created_at);
-      const esMesActual = d.getMonth() === (mes - 1) && d.getFullYear() === anio;
-      const esFuturo = d.getFullYear() > anio || (d.getFullYear() === anio && d.getMonth() > mes - 1);
-      if (esMesActual || esFuturo) return false;
+      const periodoTicket = ownerMaintenancePeriod(t);
+      if (!periodoTicket) return false;
+      if (periodoTicket >= `${anio}-${String(mes).padStart(2, "0")}`) return false;
       return true;
     });
   };
@@ -406,9 +408,7 @@ export default function Liquidaciones() {
   const getTicketsPendientesMes = (propNames, anio, mes) => {
     return tickets.filter(t => {
       if (!esTicketMantenimientoPropietarioPendiente(t, propNames)) return false;
-      if (!t.created_at) return false;
-      const d = new Date(t.created_at);
-      return d.getMonth() === (mes - 1) && d.getFullYear() === anio;
+      return ownerMaintenancePeriod(t) === `${anio}-${String(mes).padStart(2, "0")}`;
     });
   };
 
@@ -481,6 +481,7 @@ export default function Liquidaciones() {
       ownerPayments: ownerPaymentsWithPeriod, propertyExpenses,
       maintenanceTickets: tickets,
       cashMovements: rentCashMovements,
+      ownerBalanceConfirmations,
     }).balance;
   };
 
@@ -880,6 +881,7 @@ export default function Liquidaciones() {
       ownerPayments: ownerPaymentsWithPeriod, propertyExpenses,
       maintenanceTickets: tickets,
       cashMovements: rentCashMovements,
+      ownerBalanceConfirmations,
     });
     const contratosProp = liquidation.ownerContracts;
     const pagosCobradosMes = liquidation.collectedRents;
@@ -1061,9 +1063,7 @@ export default function Liquidaciones() {
     const liqProp = ownerPayments.filter(l => l.owner_email === ownerEmail);
     const ticketsProp = tickets.filter(t => {
       if (!propsProp.some(p => p.name === t.property_name)) return false;
-      if (!t.created_at) return true;
-      const d = new Date(t.created_at);
-      return d.getMonth() === (mesNumCorte - 1) && d.getFullYear() === anioCorte;
+      return ownerMaintenancePeriod(t) === periodKey;
     });
 
     // Tickets de meses anteriores con saldo pendiente, EXCLUYENDO los ya descontados en una liquidación previa
@@ -1095,6 +1095,7 @@ export default function Liquidaciones() {
       propertyExpenses,
       maintenanceTickets: tickets,
       cashMovements: rentCashMovements,
+      ownerBalanceConfirmations,
     });
     // El reporte muestra toda la renta cobrada, aunque una parte haya sido
     // recibida directamente por el propietario. `totalRent` se conserva como
