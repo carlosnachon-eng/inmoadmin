@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'lib/operaciones/ownerLiquidation.js'
+      - 'lib/operaciones/ownerReportPresentation.js'
+      - 'tests/ownerReportPresentation.test.mjs'
       - 'pages/liquidaciones.js'
       - 'tests/ownerReportCashPeriod.test.mjs'
       - 'tests/ownerLiquidationCarryover.test.mjs'
@@ -26,4 +28,4 @@ jobs:
           node-version: 22
       - name: Owner liquidation and operational read-only tests
         run: |
-          node --test tests/ownerReportCashPeriod.test.mjs tests/ownerLiquidationCarryover.test.mjs tests/ownerPendingAdjustmentCarryover.test.mjs tests/administrativeWorkCenterPhase1.test.mjs
+          node --test tests/ownerReportPresentation.test.mjs tests/ownerReportCashPeriod.test.mjs tests/ownerLiquidationCarryover.test.mjs tests/ownerPendingAdjustmentCarryover.test.mjs tests/administrativeWorkCenterPhase1.test.mjs
