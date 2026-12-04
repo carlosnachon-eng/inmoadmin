@@ -3,6 +3,19 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { getOwnerReportPropertyPresentation } from "../lib/operaciones/ownerReportPresentation.js";
 
+test("Ana Laura rent settled in November retains real December 3 date and shows late collection", () => {
+  const data = getOwnerReportPropertyPresentation({
+    property: { rent_amount: 11440 },
+    contract: { monthly_rent: 11440 },
+    payment: { amount: 11440, status: "pagado", payment_date: "2026-12-03", owner_liquidation_period: "2026-11" },
+    collectedInPeriod: true,
+    commission: 500,
+  });
+  assert.equal(data.status, "Cobrado después");
+  assert.equal(data.rentAmount, 11440);
+  assert.equal(data.netCollected, 10940);
+});
+
 test("Prisma 503: contract and receipt of 15000 prevail over outdated catalog rent of 14500", () => {
   const row = getOwnerReportPropertyPresentation({
     property: { name: "Prisma 503", rent_amount: 14500 },
