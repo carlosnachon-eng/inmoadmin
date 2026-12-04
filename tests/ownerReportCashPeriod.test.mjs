@@ -89,3 +89,131 @@ test("late rent still belongs to December even if the lease ended on November 30
   assert.equal(result.totalCollectedRent, 5200);
   assert.equal(result.totalCommission, 520);
 });
+
+test("Génova A06: orphan November payment is recovered by unique recently-ended lease", () => {
+  const ownerEmail = "owner-genova@example.com";
+  const properties = [{ id: "genova-a06", name: "Genova A06", owner_email: ownerEmail }];
+  const contracts = [{ id: "genova-lease", property_name: "Genova A06",
+    start_date: "2026-05-15", end_date: "2026-10-14",
+    monthly_rent: 5900, commission_type: "fijo", commission_value: 500,
+    status: "activo", rent_receiver: "inmobiliaria" }];
+  const payments = [{ id: "genova-payment", contract_id: null, property_name: "Genova A06",
+    amount: 5900, due_date: "2026-11-15", payment_date: null, status: "pagado", recibido_por: null }];
+  const input = { ownerEmail, properties, contracts, payments,
+    ownerPayments: [], propertyExpenses: [], maintenanceTickets: [], cashMovements: [] };
+  const october = calculateOwnerLiquidation({ ...input, period: "2026-10" });
+  const november = calculateOwnerLiquidation({ ...input, period: "2026-11" });
+  assert.equal(october.totalCollectedRent, 0);
+  assert.equal(november.totalCollectedRent, 5900);
+  assert.equal(november.totalCommission, 500);
+  assert.equal(november.totalLiquid, 5400);
+  assert.equal(november.unlinkedPaidPayments.length, 1);
+  assert.equal(november.unlinkedPaidPayments[0].contract_id, "genova-lease");
+  assert.equal(november.unlinkedPaidPayments[0].payment_date, null);
+});
+
+test("orphan paid entries are not guessed for ambiguous contracts or stale leases", () => {
+  const ownerEmail = "owner-genova@example.com";
+  const properties = [{ name: "Genova A06", owner_email: ownerEmail }];
+  const contract = { id: "lease1", property_name: "Genova A06",
+    start_date: "2026-05-01", end_date: "2026-06-01", rent_receiver: "inmobiliaria" };
+  const payments = [{ property_name: "Genova A06", contract_id: null, due_date: "2026-11-15",
+    amount: 5900, status: "pagado" }];
+  const base = { ownerEmail, properties, payments, ownerPayments: [],
+    propertyExpenses: [], maintenanceTickets: [], cashMovements: [], period: "2026-11" };
+  const stale = calculateOwnerLiquidation({ ...base, contracts: [contract] });
+  assert.equal(stale.totalCollectedRent, 0);
+  assert.equal(stale.unresolvedPaidPayments.length, 1);
+  const ambiguous = calculateOwnerLiquidation({ ...base, contracts: [
+    { ...contract, end_date: "2026-11-30" }, { ...contract, id: "lease2", end_date: "2026-11-30" },
+  ] });
+  assert.equal(ambiguous.totalCollectedRent, 0);
+});
+
+test("Prisma 101: November maintenance is discounted in November, not deferred", () => {
+  const ownerEmail = "owner-prisma@example.com";
+  const properties = [{ name: "Prisma 101", owner_email: ownerEmail }];
+  const maintenanceTickets = [{
+    property_name: "Prisma 101", payer: "propietario", charged_amount: 5047.90,
+    created_at: "2026-11-13T22:00:00Z", descontado_de_liquidacion: false,
+  }, {
+    property_name: "Prisma 101", payer: "propietario", charged_amount: 2925,
+    created_at: "2026-12-02T22:00:00Z", descontado_de_liquidacion: false,
+  }];
+  const base = { ownerEmail, properties, contracts: [], payments: [],
+    ownerPayments: [], propertyExpenses: [], maintenanceTickets, cashMovements: [] };
+  const november = calculateOwnerLiquidation({ ...base, period: "2026-11" });
+  assert.equal(november.totalDiscountedMaintenance, 5047.90);
+  assert.equal(november.netBeforePayments, -5047.90);
+  const settled = calculateOwnerLiquidation({ ...base, period: "2026-12",
+    maintenanceTickets: [{ ...maintenanceTickets[0], descontado_de_liquidacion: true }, maintenanceTickets[1]],
+    ownerPayments: [{ owner_email: ownerEmail, period_key: "2026-11", status: "pagado", amount_paid: 0 }],
+  });
+  assert.equal(settled.totalPriorMaintenance, 0);
+  assert.equal(settled.totalDiscountedMaintenance, 2925);
+});
+
+test("maintenance reconciled as an expense is not charged twice; direct receipt excludes charge", () => {
+  const ownerEmail = "owner-prisma@example.com";
+  const properties = [{ name: "Prisma 101", owner_email: ownerEmail }];
+  const ticket = { property_name: "Prisma 101", payer: "propietario", charged_amount: 5047.90,
+    title: "Reparación de lavabo y puerta", description: "Lavabo y puerta",
+    created_at: "2026-11-13T22:00:00Z" };
+  const propertyExpenses = [{ property_name: "Prisma 101", paid_by: "propietario",
+    category: "mantenimiento_comun", amount: 5047.90, date: "2026-11-20",
+    description: "Reparación de puerta y lavabo" }];
+  const base = { ownerEmail, period: "2026-11", properties, contracts: [], payments: [],
+    ownerPayments: [], cashMovements: [], propertyExpenses, maintenanceTickets: [ticket] };
+  assert.equal(calculateOwnerLiquidation(base).totalDiscountedMaintenance, 0);
+  assert.equal(calculateOwnerLiquidation(base).totalExpenses, 5047.90);
+  assert.equal(calculateOwnerLiquidation({ ...base, propertyExpenses: [], maintenanceTickets: [
+    { ...ticket, recibo_cobro_id: "receipt-1" },
+  ] }).totalDiscountedMaintenance, 0);
+});
+
+test("Genova 05 ticket entered in December but executed and paid Nov 30 belongs only to November", () => {
+  const ownerEmail = "adrian@example.com";
+  const properties = [{ name: "Genova 05", owner_email: ownerEmail }];
+  const ticket = { id: "genova-maint", property_name: "Genova 05", payer: "propietario",
+    charged_amount: 2925, advance_paid: false, descontado_de_liquidacion: false,
+    created_at: "2026-12-02T19:59:50Z", owner_liquidation_period: "2026-11",
+    owner_liquidation_note: "Realizado y pagado a proveedor el 30 noviembre; capturado 2 diciembre" };
+  const base = { ownerEmail, properties, contracts: [], payments: [], ownerPayments: [],
+    propertyExpenses: [], maintenanceTickets: [ticket], cashMovements: [] };
+  const nov = calculateOwnerLiquidation({ ...base, period: "2026-11" });
+  const dec = calculateOwnerLiquidation({ ...base, period: "2026-12" });
+  assert.equal(nov.totalDiscountedMaintenance, 2925);
+  assert.equal(dec.totalDiscountedMaintenance, 0);
+  assert.equal(dec.totalPriorMaintenance, 2925);
+  assert.equal(ticket.created_at, "2026-12-02T19:59:50Z");
+  const settled = calculateOwnerLiquidation({ ...base, period: "2026-12",
+    ownerPayments: [{ owner_email: ownerEmail, period_key: "2026-11", status: "pagado", amount_paid: 0 }],
+    maintenanceTickets: [{ ...ticket, descontado_de_liquidacion: true }],
+  });
+  assert.equal(settled.totalPriorMaintenance, 0);
+});
+
+test("Director confirms Adrian November historical opening balance zero without rewriting past payments", () => {
+  const ownerEmail = "adrian@example.com";
+  const base = { ownerEmail, period: "2026-11", properties: [], contracts: [],
+    payments: [], propertyExpenses: [], maintenanceTickets: [], cashMovements: [],
+    ownerPayments: [
+      { owner_email: ownerEmail, period_key: "2026-10", status: "pagado_parcial", amount_paid: 121950 },
+      { owner_email: ownerEmail, period_key: "2026-06", period_description: "Ajuste junio de 2026",
+        status: "pendiente", total_liquid: 575, amount_paid: 0 },
+    ],
+  };
+  const unresolved = calculateOwnerLiquidation(base);
+  assert.equal(unresolved.pendingAdjustmentBalance, 575);
+  const confirmations = [{ owner_email: ownerEmail, period_key: "2026-11",
+    opening_balance: 0, confirmed_by: "Direccion",
+    reason: "Saldo historico conciliado por instruccion expresa de Direccion" }];
+  const confirmed = calculateOwnerLiquidation({ ...base, ownerBalanceConfirmations: confirmations });
+  assert.equal(confirmed.priorBalance, 0);
+  assert.equal(confirmed.pendingAdjustmentBalance, 0);
+  assert.equal(confirmed.confirmedOpeningBalance, 0);
+  const december = calculateOwnerLiquidation({ ...base, period: "2026-12",
+    ownerBalanceConfirmations: confirmations });
+  assert.equal(december.priorBalance, 0);
+  assert.equal(december.pendingAdjustmentBalance, 0);
+});
