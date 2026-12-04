@@ -34,7 +34,7 @@ test("vacant unit uses a catalog reference without inventing a collection", () =
   });
   assert.equal(row.rentAmount, 5900);
   assert.equal(row.rentSource, "catalogo");
-  assert.equal(row.status, "Sin contrato");
+  assert.equal(row.status, "Sin contrato activo");
   assert.equal(row.commissionAmount, null);
   assert.equal(row.netCollected, null);
 });
