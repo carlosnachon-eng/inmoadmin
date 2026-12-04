@@ -52,6 +52,18 @@ test("rent received in another month is not shown as net collected", () => {
   assert.equal(row.commissionAmount, null);
 });
 
+test("orphan paid rent is explicitly marked without inventing a payment date", () => {
+  const row = getOwnerReportPropertyPresentation({
+    property: { name: "Genova A06", rent_amount: 5900 },
+    contract: { property_name: "Genova A06", monthly_rent: 5900 },
+    payment: { amount: 5900, status: "pagado", payment_date: null, _linkedFromPropertyName: true },
+    collectedInPeriod: true,
+    commission: 500,
+  });
+  assert.equal(row.status, "Pagado s/fecha");
+  assert.equal(row.netCollected, 5400);
+});
+
 test("PDF calls presentation source and labels advances and pending historic adjustments", async () => {
   const source = await readFile(new URL("../pages/liquidaciones.js", import.meta.url), "utf8");
   assert.match(source, /getOwnerReportPropertyPresentation\(/);
