@@ -16,6 +16,7 @@ import {
   selectContractsForPeriod,
   selectContractsForCashPeriod,
 } from "../lib/operaciones/ownerLiquidation";
+import { getOwnerReportPropertyPresentation } from "../lib/operaciones/ownerReportPresentation";
 
 const fmt = (n) => new Intl.NumberFormat("es-MX", {
   style: "currency", currency: "MXN", minimumFractionDigits: 0
@@ -1184,7 +1185,7 @@ export default function Liquidaciones() {
     doc.setTextColor(74, 74, 74); doc.setFontSize(14); doc.setFont("helvetica", "bold");
     doc.text(ownerName, 14, 55);
     doc.setFontSize(9); doc.setFont("helvetica", "normal"); doc.setTextColor(122, 122, 122);
-    doc.text(`Periodo: ${mes}  ·  ${propsProp.length} propiedad${propsProp.length !== 1 ? "es" : ""}  ·  ${contratosProp.length} contrato${contratosProp.length !== 1 ? "s" : ""} activo${contratosProp.length !== 1 ? "s" : ""}`, 14, 61);
+    doc.text(`Periodo: ${mes}  ·  ${propsProp.length} propiedad${propsProp.length !== 1 ? "es" : ""}  ·  ${contratosProp.length} contrato${contratosProp.length !== 1 ? "s" : ""} del periodo`, 14, 61);
 
     let y = 84;
     const yaLiquidadoPre = liqProp.some(l => {
@@ -1401,7 +1402,7 @@ export default function Liquidaciones() {
     });
     autoTable(doc, {
       startY: y,
-      head: [["Propiedad", "Inquilino", "Renta pactada", "Comisión", "Líquido cobrado", "Vence", "Pagado el", "Estado"]],
+      head: [["Propiedad", "Inquilino", "Renta base", "Comisión", "Líquido cobrado", "Vence", "Pagado el", "Estado"]],
       body: propsProp.map(prop => {
         const c = contratosProp.find(c => c.property_name === prop.name);
         // La relación financiera estable es el contrato; el nombre puede variar.
@@ -1410,17 +1411,19 @@ export default function Liquidaciones() {
           : pagosMesPDF.find(p => p.property_name === prop.name);
         const cobradoEnCorte = pago && paymentCollectedInPeriod(pago, periodKey);
         const com = cobradoEnCorte && c ? administrationCommissionForPeriod(c, propertyExpenses, periodKey) : 0;
-        const pagadoFueraCorte = pago?.status === "pagado" && !cobradoEnCorte;
-        const estado = pago ? (cobradoEnCorte ? "Pagado" : pagadoFueraCorte ? "Fuera del corte" : pago.status === "atrasado" ? "Atrasado" : "Pendiente") : "Sin contrato / cobro";
+        const vista = getOwnerReportPropertyPresentation({
+          property: prop, contract: c, payment: pago,
+          collectedInPeriod: Boolean(cobradoEnCorte), commission: com,
+        });
         return [
           prop.name,
           c?.tenant_name || "—",
-          fmt(prop.rent_amount),
-          cobradoEnCorte ? fmt(com) : "—",
-          cobradoEnCorte ? fmt((pago.amount || 0) - com) : "—",
+          vista.rentSource === "catalogo" ? `${fmt(vista.rentAmount)} (ref.)` : fmt(vista.rentAmount),
+          vista.commissionAmount === null ? "—" : fmt(vista.commissionAmount),
+          vista.netCollected === null ? "—" : fmt(vista.netCollected),
           pago?.due_date ? fmtFecha(pago.due_date) : (c ? `Día ${c.payment_day}` : "—"),
           cobradoEnCorte ? fmtFecha(pago.payment_date) : "—",
-          estado,
+          vista.status,
         ];
       }),
       styles: { fontSize: 8, cellPadding: 3 }, headStyles: headStyle, alternateRowStyles: altRow,
@@ -1517,8 +1520,10 @@ export default function Liquidaciones() {
           ).length > 1;
           const estado = l.status === "pagado"
             ? (variasEntregas ? "Finiquito" : "Pagado")
-            : l.status === "pagado_parcial" ? (tieneFiniquito ? "Anticipo" : "Parcial")
-            : "Pendiente";
+            : l.status === "pagado_parcial" ? (tieneFiniquito || /^\s*adelanto\b/i.test(String(l.notes || "")) ? "Anticipo" : "Parcial")
+            : l.status === "pendiente" && /^\s*ajuste\b/i.test(String(l.period_description || ""))
+              ? `Pendiente ${fmt(Math.max(0, (l.total_liquid || 0) - (l.amount_paid || 0)))}`
+              : "Pendiente";
           return [
             l.period_description || "—",
             resumenEnEstaFila && l.total_rent > 0 ? fmt(l.total_rent) : "—",
