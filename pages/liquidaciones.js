@@ -1232,7 +1232,7 @@ export default function Liquidaciones() {
       doc.text(fmt(rentaDirecta), 105, lineY);
       lineY += 7;
       doc.setFont("helvetica", "normal"); doc.setTextColor(74, 74, 74);
-      doc.text(`Rentas cobradas por Emporio:`, 18, lineY);
+      doc.text(`Rentas del periodo en Emporio:`, 18, lineY);
       doc.setFont("helvetica", "bold");
       doc.text(fmt(rentaEmporio), 105, lineY);
       doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(122, 122, 122);
@@ -1241,7 +1241,7 @@ export default function Liquidaciones() {
       lineY += 7;
     } else {
       doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(74, 74, 74);
-      doc.text(`Renta cobrada del mes:`, 18, lineY);
+      doc.text(`Rentas del periodo cobradas:`, 18, lineY);
       doc.setFont("helvetica", "bold");
       doc.text(fmt(totalRentaProp), 105, lineY);
       doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(122, 122, 122);
