@@ -15,6 +15,7 @@ import {
   paymentReceivedByEmporio,
   selectContractsForPeriod,
   selectContractsForCashPeriod,
+  resolveOwnerCashPeriod,
 } from "../lib/operaciones/ownerLiquidation";
 import { getOwnerReportPropertyPresentation } from "../lib/operaciones/ownerReportPresentation";
 
@@ -695,12 +696,17 @@ export default function Liquidaciones() {
       }
     }
 
-    // Si esto fue una liquidación TOTAL, marcar los tickets de mantenimiento pendientes de meses anteriores como ya descontados
+    // Al liquidar el periodo completo, confirmar tanto mantenimientos del
+    // corte actual como rezagos, evitando volverlos a descontar en otro mes.
     if (formPago.concepto === "total") {
-      const [anioP, mesP] = mesCorte.split("-").map(Number);
+      const periodoPago = periodoKeyDesdeDescripcion(formPago.periodo) || mesCorte;
+      const [anioP, mesP] = periodoPago.split("-").map(Number);
       const propsPropPago = properties.filter(p => p.owner_email === propietarioPago.email);
       const propNamesPago = propsPropPago.map(p => p.name);
-      const ticketsADescontar = getTicketsPendientesAnteriores(propNamesPago, anioP, mesP);
+      const ticketsADescontar = [
+        ...getTicketsPendientesAnteriores(propNamesPago, anioP, mesP),
+        ...getTicketsPendientesMes(propNamesPago, anioP, mesP),
+      ];
       if (ticketsADescontar.length > 0) {
         await supabase.from("maintenance_tickets")
           .update({ descontado_de_liquidacion: true })
@@ -1046,8 +1052,12 @@ export default function Liquidaciones() {
 
     const propsProp = properties.filter(p => p.owner_email === ownerEmail);
     const periodKey = `${anioCorte}-${String(mesNumCorte).padStart(2, "0")}`;
-    const contratosProp = selectContractsForCashPeriod(contracts, propsProp.map(p => p.name), payments, periodKey)
-      .filter(c => c.status === "activo" || payments.some(p => p.contract_id === c.id && paymentCollectedInPeriod(p, periodKey)));
+    const { ownerContracts: contratosDelPeriodo, payments: pagosOwnerVinculados } =
+      resolveOwnerCashPeriod(contracts, propsProp.map(p => p.name), payments, periodKey);
+    const contratosProp = contratosDelPeriodo.filter(c =>
+      c.status === "activo" ||
+      pagosOwnerVinculados.some(p => p.contract_id === c.id && paymentCollectedInPeriod(p, periodKey))
+    );
     const liqProp = ownerPayments.filter(l => l.owner_email === ownerEmail);
     const ticketsProp = tickets.filter(t => {
       if (!propsProp.some(p => p.name === t.property_name)) return false;
@@ -1061,7 +1071,7 @@ export default function Liquidaciones() {
     const ticketsPendientesAnteriores = getTicketsPendientesAnteriores(propNamesPDF, anioCorte, mesNumCorte);
     const saldoPendienteAnteriores = ticketsPendientesAnteriores.reduce((a, t) => a + saldoTicketMantenimiento(t), 0);
     const ticketsPendientesMesActual = getTicketsPendientesMes(propNamesPDF, anioCorte, mesNumCorte);
-    const saldoPendienteMesActual = ticketsPendientesMesActual.reduce((a, t) => a + saldoTicketMantenimiento(t), 0);
+    const saldoPendienteMesActual = 0; // Los mantenimientos del periodo se descuentan en su propio corte.
     const gastosProp = propertyExpenses.filter(e => {
       if (!propsProp.some(p => p.name === e.property_name)) return false;
       if (e.paid_by !== "propietario") return false;
@@ -1069,9 +1079,10 @@ export default function Liquidaciones() {
       const d = new Date(e.date + "T12:00:00");
       return d.getMonth() === (mesNumCorte - 1) && d.getFullYear() === anioCorte;
     });
-    const contractIds = contratosProp.map(c => c.id);
-    const { data: pagosMesCalc } = await supabase.from("payments").select("*").in("contract_id", contractIds.length > 0 ? contractIds : ["none"]);
-    const pagosPagadosMes = (pagosMesCalc || []).filter(p => {
+    // Misma fuente normalizada que el cálculo financiero; incluye cobros
+    // históricos sin contract_id cuando el inmueble/contrato son inequívocos.
+    const pagosMesCalc = pagosOwnerVinculados;
+    const pagosPagadosMes = pagosMesCalc.filter(p => {
       return paymentCollectedInPeriod(p, periodKey);
     });
     const liquidation = calculateOwnerLiquidation({
@@ -1127,7 +1138,11 @@ export default function Liquidaciones() {
     // sólo corresponde al dinero que pasó físicamente por Emporio.
     const totalComisionesMes = liquidation.totalCommissionAccrued;
     const totalComisionRetenible = liquidation.totalCommission;
-    const ticketsMantProp = ticketsProp.filter(t => t.payer === "propietario" && t.charged_amount > 0 && t.descontado_de_liquidacion && !maintenanceAlreadyInExpenses(t, propertyExpenses, tickets));
+    const ticketsMantProp = ticketsProp.filter(t =>
+      t.payer === "propietario" && saldoTicketMantenimiento(t) > 0 &&
+      !t.fecha_cobro_propietario && !t.recibo_cobro_id &&
+      !maintenanceAlreadyInExpenses(t, propertyExpenses, tickets)
+    );
     const costoMantPropTotal = ticketsMantProp.reduce((a, t) => a + (t.charged_amount || 0), 0);
     const anticipoMantProp   = ticketsMantProp.reduce((a, t) => a + (t.advance_amount || 0), 0);
     const costoMantProp = liquidation.totalDiscountedMaintenance;
@@ -1289,23 +1304,17 @@ export default function Liquidaciones() {
       doc.text(`-${fmt(devolucionesAjustes)}`, 105, lineY);
       lineY += 7;
     }
-    if (costoMantPropTotal > 0) {
+    if (costoMantProp > 0) {
       doc.setFont("helvetica", "normal"); doc.setTextColor(74, 74, 74);
-      doc.text("Mantenimiento:", 18, lineY);
+      doc.text("Mantenimiento de este corte:", 18, lineY);
       doc.setFont("helvetica", "bold"); doc.setTextColor(185, 28, 60);
-      doc.text(`-${fmt(costoMantPropTotal)}`, 105, lineY);
+      doc.text(`-${fmt(costoMantProp)}`, 105, lineY);
       lineY += 7;
       if (anticipoMantProp > 0) {
-        doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(74, 74, 74);
-        doc.text(`  Anticipo pagado:`, 18, lineY);
-        doc.setFont("helvetica", "bold"); doc.setTextColor(6, 95, 70);
-        doc.text(`+${fmt(anticipoMantProp)}`, 105, lineY);
+        doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(122, 122, 122);
+        doc.text("Anticipos ya aplicados:", 18, lineY);
+        doc.text(fmt(anticipoMantProp), 105, lineY);
         doc.setFontSize(9);
-        lineY += 7;
-        doc.setFont("helvetica", "normal"); doc.setTextColor(74, 74, 74);
-        doc.text(`  Saldo mantenimiento:`, 18, lineY);
-        doc.setFont("helvetica", "bold"); doc.setTextColor(185, 28, 60);
-        doc.text(`-${fmt(costoMantProp)}`, 105, lineY);
         lineY += 7;
       }
     }
@@ -1393,9 +1402,8 @@ export default function Liquidaciones() {
     };
 
     y = sectionTitle("Propiedades y cobranza del mes", y);
-    const contractIdsMes = contratosProp.map(c => c.id);
-    const { data: pagosFrescos } = await supabase.from("payments").select("*").in("contract_id", contractIdsMes.length > 0 ? contractIdsMes : ["none"]);
-    const pagosMesPDF = (pagosFrescos || []).filter(p => {
+    const pagosFrescos = pagosOwnerVinculados;
+    const pagosMesPDF = pagosFrescos.filter(p => {
       if (!p.due_date) return false;
       const d = new Date(p.due_date + "T12:00:00");
       return d.getMonth() === (mesNumCorte - 1) && d.getFullYear() === anioCorte;
@@ -1551,9 +1559,9 @@ export default function Liquidaciones() {
         const descuento = (() => {
           if (t.payer !== "propietario" || !t.charged_amount || t.charged_amount <= 0) return "—";
           if (maintenanceAlreadyInExpenses(t, propertyExpenses, tickets)) return "Incluido en gastos";
-          if (t._esPendienteAnterior) return "Se descuenta en este corte";
+          if (t._esPendienteAnterior) return "Descontado en corte";
           if (t.descontado_de_liquidacion) return "Descontado";
-          return "Pendiente prox. corte";
+          return "Descontado en corte";
         })();
         return [
           t.title || "—", t.property_name || "—",
