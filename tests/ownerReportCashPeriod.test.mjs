@@ -217,3 +217,33 @@ test("Director confirms Adrian November historical opening balance zero without 
   assert.equal(december.priorBalance, 0);
   assert.equal(december.pendingAdjustmentBalance, 0);
 });
+
+test("Ana Laura November rent received Dec 3 stays only in November owner liquidation when explicitly assigned", () => {
+  const correctedPayment = {
+    ...payment,
+    id: "ana-november-payment",
+    due_date: "2026-11-25",
+    payment_date: "2026-12-03",
+    owner_liquidation_period: "2026-11",
+    owner_liquidation_note: "Direction confirmed November owner report; physically received December 3",
+  };
+  assert.equal(paymentCollectedInPeriod(correctedPayment, "2026-11"), true);
+  assert.equal(paymentCollectedInPeriod(correctedPayment, "2026-12"), false);
+  const inputs = { ownerEmail, properties, contracts, payments: [correctedPayment],
+    ownerPayments: [], propertyExpenses: [], maintenanceTickets: [], cashMovements: [] };
+  const november = calculateOwnerLiquidation({ ...inputs, period: "2026-11" });
+  const december = calculateOwnerLiquidation({ ...inputs, period: "2026-12" });
+  assert.equal(november.totalCollectedRent, 5200);
+  assert.equal(november.totalCommission, 520);
+  assert.equal(november.totalLiquid, 4680);
+  assert.equal(december.totalCollectedRent, 0);
+  assert.equal(december.totalCommission, 0);
+  // The physical receipt date must remain the genuine December 3 value.
+  assert.equal(correctedPayment.payment_date, "2026-12-03");
+});
+
+test("without an explicit owner period, a November rent paid Dec 3 still falls in December", () => {
+  const normalPayment = { ...payment, payment_date: "2026-12-03", due_date: "2026-11-25" };
+  assert.equal(paymentCollectedInPeriod(normalPayment, "2026-11"), false);
+  assert.equal(paymentCollectedInPeriod(normalPayment, "2026-12"), true);
+});
