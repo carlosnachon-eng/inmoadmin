@@ -23,8 +23,16 @@ test('uncertain DB timeout is not a false durable ACK',async()=>{
   assert.ok(Date.now()-start<5000);
 });
 test('Social OFF never claims and missing claim proof fails closed',async()=>{
-  assert.equal((await processCommercialQueueOne({rpc:()=>assert.fail()},{env:{}})).status,'disabled');
-  await assert.rejects(processCommercialQueueOne({rpc:async()=>({error:{code:'42501'}})},{env:{SOCIAL_ROUTING_V1_ENABLED:'true'}}),/claim_failed/);
+  const noIO={rpc:()=>assert.fail('global hold must not claim')};
+  assert.equal((await processCommercialQueueOne(noIO,{env:{}})).reason,'respond_commercial_hold');
+  assert.equal((await processCommercialQueueOne(noIO,{env:{SOCIAL_ROUTING_V1_ENABLED:'true'}})).reason,'respond_commercial_hold');
+  // Isolated synthetic import tests the latent fail-closed claim path without
+  // changing the actual global hold or invoking a real queue.
+  const latent=await importWithStubs(new URL('../lib/social/commercialQueue.js',import.meta.url),{
+    '../respondDegradedMode.js':{RESPOND_COMMERCIAL_HOLD:false,commercialHeld:()=>({status:'disabled'})},
+  });
+  assert.equal((await latent.processCommercialQueueOne(noIO,{env:{}})).status,'disabled');
+  await assert.rejects(latent.processCommercialQueueOne({rpc:async()=>({error:{code:'42501'}})},{env:{SOCIAL_ROUTING_V1_ENABLED:'true'}}),/claim_failed/);
 });
 test('worker HTTP is CRON_SECRET protected and POST/GET only; no user trigger',async()=>{
   let calls=0;const processor=()=>assert.fail('HTTP test must not invoke a model');
@@ -43,8 +51,9 @@ test('worker HTTP is CRON_SECRET protected and POST/GET only; no user trigger',a
   try{
     for(const [method,authorization,status] of [['PUT','Bearer synthetic-cron',405],['GET','',401],['GET','Bearer wrong',401],['GET','Bearer synthetic-cron',200]]){
       const res=response();await mod.default({method,headers:{authorization}},res);assert.equal(res.statusCode,status);
+      if(status===200)assert.equal(res.body.reason,'respond_commercial_hold');
     }
-    assert.equal(calls,1,'worker does not start a second lane/model within the same runtime budget');
+    assert.equal(calls,0,'global hold blocks the worker before any queue or model call');
   }finally{if(prior===undefined)delete process.env.CRON_SECRET;else process.env.CRON_SECRET=prior;}
 });
 
@@ -57,6 +66,7 @@ test('only newly-created specialized input with confirmed finish may reach exist
   ]){
     const order=[];const route={handled:true,destination,created,inboundId};
     const mod=await importWithStubs(new URL('../lib/social/commercialQueue.js',import.meta.url),{
+      '../respondDegradedMode.js':{RESPOND_COMMERCIAL_HOLD:false,commercialHeld:()=>({status:'disabled'})},
       './captureReceipt.js':{captureSocialRouteSafely:async()=>{order.push('capture');return route;}},
       './immediate.js':{processSocialRouteImmediate:async(_db,r)=>{assert.equal(r,route);order.push('lane');return{status:'sent'};}},
     });

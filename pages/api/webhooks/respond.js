@@ -7,6 +7,7 @@ import { routeRespondMessageIsolated } from "../../../lib/respond/channelRouter"
 import { captureRespondMediaReferenceIsolated } from "../../../lib/shadow/media/reference";
 import { captureRespondAppointmentLifecycleIsolated } from "../../../lib/agentsV2/respondAppointmentSync";
 import { commercialQueueEligible, enqueueCommercialEvent } from "../../../lib/social/commercialQueue.js";
+import { recoveryPilotContactIds } from "../../../lib/ejecutivo/commercialRecoveryGuard.mjs";
 
 export const config = { maxDuration: 120, api: { bodyParser: false } };
 
@@ -23,6 +24,21 @@ export default async function handler(req, res) {
     if (!event.supported) return res.status(200).json({ ok: true, skipped: "unsupported_event" });
     if (!event.eventId || !event.respondContactId)
       return res.status(400).json({ ok: false, error: "Evento sin event_id o contact.id." });
+    if (process.env.RESPOND_RECOVERY_PILOT_ENABLED === "true"
+        && recoveryPilotContactIds().includes(String(event.respondContactId))) {
+      // Only allowlisted contacts use pilot intake. All other contacts retain
+      // the existing receiver path and its current production behavior.
+      const pilotAdmin = getAdminSupabase();
+      const { error: pilotError } = await pilotAdmin.from("gv_respond_webhook_events").insert({
+        event_id: event.eventId, event_type: event.eventType,
+        respond_contact_id: event.respondContactId, event_occurred_at: event.eventOccurredAt,
+        message_id: event.messageId, payload_meta: event.payloadMeta,
+        recovery_pilot: true,
+      });
+      if (pilotError?.code === "23505") return res.status(200).json({ ok: true, duplicate: true });
+      if (pilotError) throw pilotError;
+      return res.status(200).json({ ok: true, queued: true, pilot: true });
+    }
     const admin = getAdminSupabase();
     if (commercialQueueEligible(event)) {
       // Atomic transport + #165 receipt + job; no model, debounce or dispatch.

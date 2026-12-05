@@ -1,4 +1,5 @@
 import { RESPOND_COMMERCIAL_HOLD, respondFreshness } from "../../../lib/respondDegradedMode.js";
+import { currentSalesEdges, isHistoricalIntervention, recoveryReadEnabled, recoveryNotBefore, recoveryPilotContactIds, classifyRecoverySnapshot, classifyCommercialAttention, isVerifiedSalesRentalSnapshot, scopeVerifiedSalesRentalManagementData } from "../../../lib/ejecutivo/commercialRecoveryGuard.mjs";
 import {
   ADVISOR_ROLE,
   MANAGEMENT_ROLES,
@@ -51,11 +52,13 @@ const RESPOND_SNAPSHOT_COLUMNS = [
   "respond_lifecycle",
   "respond_channel_source",
   "respond_unanswered_since",
+  "respond_last_human_outbound_at",
   "respond_last_synced_at",
   "sales_relevant",
   "respond_record_active",
   "respond_blocked",
   "atn_area",
+  "atn_servicio",
   "atn_proxima_accion",
   "metadata",
 ].join(", ");
@@ -124,20 +127,20 @@ function priorityVariant(score) {
   return "normal";
 }
 
-function advisorSignals(row) {
+function advisorSignals(row, managementCases = []) {
   const signals = [];
-  const summary = row.summary || {};
   if (row.capacityWeight <= 0) return signals;
-  if (row.kpiCitasPct !== null && row.kpiCitasPct < 60) signals.push({ key: "kpi_citas", label: `KPI citas ${row.kpiCitasPct}%`, action: "recuperar ritmo de citas", weight: 35 });
-  if (summary.waitingResponses > 0) signals.push({ key: "esperando_respuesta", label: `${summary.waitingResponses} clientes esperando respuesta`, action: `Revisar y responder hoy los ${summary.waitingResponses} clientes pendientes`, weight: Math.min(40, summary.waitingResponses * 4) });
-  if (summary.overdueActions > 0) signals.push({ key: "seguimientos_vencidos", label: `${summary.overdueActions} seguimiento${summary.overdueActions === 1 ? "" : "s"} vencido${summary.overdueActions === 1 ? "" : "s"}`, action: summary.overdueActions === 1 ? "Revisar el seguimiento vencido y definir la siguiente acción" : `Revisar los ${summary.overdueActions} seguimientos vencidos y definir siguientes acciones`, weight: summary.overdueActions * 15 });
-  if (summary.riskOpportunities > 0) signals.push({ key: "oportunidades_riesgo", label: `${summary.riskOpportunities} oportunidades en riesgo`, action: `Revisar las ${summary.riskOpportunities} oportunidades en riesgo con el asesor`, weight: summary.riskOpportunities * 18 });
-  if (summary.appointmentStats?.pendingConfirmation > 0) signals.push({ key: "citas_confirmar", label: `${summary.appointmentStats.pendingConfirmation} citas por confirmar`, action: `Confirmar o reprogramar las ${summary.appointmentStats.pendingConfirmation} citas pendientes`, weight: summary.appointmentStats.pendingConfirmation * 10 });
+  if (managementCases.length > 0) signals.push({
+    key: "accion_comercial_vencida",
+    label: `${managementCases.length} oportunidad${managementCases.length === 1 ? "" : "es"} con acción vencida >24 h y riesgo comercial`,
+    action: "Revisar con el asesor el bloqueo y acordar el siguiente paso comercial",
+    weight: 45,
+  });
   return signals;
 }
 
 function recommendedAction(signals) {
-  const priority = ["esperando_respuesta", "seguimientos_vencidos", "oportunidades_riesgo", "kpi_citas", "citas_confirmar"];
+  const priority = ["accion_comercial_vencida"];
   const picked = priority.map((key) => signals.find((signal) => signal.key === key)).find(Boolean);
   return picked?.action || "Revisar cartera y definir prioridades del día";
 }
@@ -202,6 +205,11 @@ export default async function handler(req, res) {
     if (!profile?.active) return res.status(403).json({ ok: false, error: "Perfil no autorizado." });
 
     const mode = req.query.mode || "mine";
+    const managerSalesScope = profile.role_id === "gerente_ventas";
+    // Preserve the existing production manager scope until the Direction-only
+    // pilot and authenticated manager access checks have been completed.
+    const managerWideScope = managerSalesScope && (process.env.VERCEL_ENV !== "production"
+      || process.env.RESPOND_RECOVERY_MANAGER_ACCESS_ENABLED === "true");
     const targetId = req.query.target || null;
     const canManage = MANAGEMENT_ROLES.has(profile.role_id);
     const canViewManagement = canManage || profile.role_id === "consultora_negocios";
@@ -219,7 +227,7 @@ export default async function handler(req, res) {
       interventionEventsRes,
     ] = await Promise.all([
       scoped.from("profiles").select("id, email, full_name, role_id, active, participa_kpis").eq("active", true),
-      scoped.from("gv_supervision_edges").select("id, supervisor_profile_id, subordinate_profile_id, scope, active").eq("scope", "ventas").eq("active", true),
+      scoped.from("gv_supervision_edges").select("id, supervisor_profile_id, subordinate_profile_id, scope, active, starts_on, ends_on").eq("scope", "ventas").eq("active", true),
       scoped.from("gv_advisor_availability").select("id, profile_id, status, capacity_weight, reason, starts_on, ends_on"),
       scoped.from("gv_management_interventions").select("*, advisor:advisor_profile_id(id, email, full_name), actor:actor_profile_id(id, email, full_name)").order("created_at", { ascending: false }).limit(30),
       scoped.from("gv_management_intervention_events").select("id, intervention_id, event_type, actor_profile_id, old_status, new_status, review_on, notes, indicators_snapshot, comparison, created_at").order("created_at", { ascending: false }).limit(120),
@@ -234,7 +242,7 @@ export default async function handler(req, res) {
     const profilesById = new Map(profiles.map((p) => [p.id, p]));
     const isEvaluableAdvisor = (candidate) => candidate?.role_id === ADVISOR_ROLE && candidate?.participa_kpis !== false;
     const availability = availabilityRes.data || [];
-    const edges = edgesRes.data || [];
+    const edges = currentSalesEdges(edgesRes.data, today);
     const interventionEvents = interventionEventsMissing ? [] : (interventionEventsRes.data || []);
     const eventsByIntervention = new Map();
     interventionEvents.forEach((event) => {
@@ -242,21 +250,25 @@ export default async function handler(req, res) {
       list.push(event);
       eventsByIntervention.set(event.intervention_id, list);
     });
-    const interventions = interventionsMissing ? [] : (interventionsRes.data || []).map((intervention) => ({
+    const allInterventions = interventionsMissing ? [] : (interventionsRes.data || []).map((intervention) => ({
       ...intervention,
       events: eventsByIntervention.get(intervention.id) || [],
     }));
+    let historicalInterventions = allInterventions.filter(isHistoricalIntervention);
+    let interventions = allInterventions.filter((item) => !isHistoricalIntervention(item));
 
     const visibleAdvisorIds = new Set();
     if (profile.role_id === ADVISOR_ROLE) visibleAdvisorIds.add(profile.id);
-    if (profile.role_id === "gerente_ventas") {
+    if (profile.role_id === "admin" || profile.role_id === "consultora_negocios" || managerWideScope) {
+      profiles.filter(isEvaluableAdvisor).forEach((p) => visibleAdvisorIds.add(p.id));
+    }
+    if (managerSalesScope && !managerWideScope) {
       edges
         .filter((edge) => edge.supervisor_profile_id === profile.id)
         .filter((edge) => isEvaluableAdvisor(profilesById.get(edge.subordinate_profile_id)))
         .forEach((edge) => visibleAdvisorIds.add(edge.subordinate_profile_id));
     }
     if (profile.role_id === "admin" || profile.role_id === "consultora_negocios") {
-      profiles.filter(isEvaluableAdvisor).forEach((p) => visibleAdvisorIds.add(p.id));
       edges
         .filter((edge) => edge.supervisor_profile_id !== profile.id)
         .filter((edge) => isEvaluableAdvisor(profilesById.get(edge.subordinate_profile_id)))
@@ -279,25 +291,25 @@ export default async function handler(req, res) {
     const oppQuery = scopedAdvisorIdList.length
       ? scoped
         .from("gv_opportunities")
-        .select("*, clientes:cliente_id(nombre), propiedades:propiedad_id(titulo, public_id)")
+        .select("*, clientes:cliente_id(nombre), propiedades:propiedad_id(titulo, public_id, operacion)")
         .in("asesor_id", scopedAdvisorIdList)
         .order("next_action_at", { ascending: true, nullsFirst: false })
       : Promise.resolve(noData);
     const citasQuery = scopedAdvisorIdList.length
       ? admin
         .from("citas")
-        .select("id, cliente_id, propiedad_id, asesor_id, fecha_hora, estado, notas, confirmacion_estado, confirmacion_actualizada_at, confirmacion_actualizada_por, clientes(nombre), propiedades(titulo)")
+        .select("id, cliente_id, propiedad_id, asesor_id, source_opportunity_id, fecha_hora, estado, notas, confirmacion_estado, confirmacion_actualizada_at, confirmacion_actualizada_por, clientes(nombre), propiedades(titulo)")
         .in("asesor_id", scopedAdvisorIdList)
         .gte("fecha_hora", start)
         .lt("fecha_hora", endExclusive)
       : Promise.resolve(noData);
-    const seguimientosQuery = scopedAdvisorIdList.length
+    const seguimientosQuery = scopedAdvisorIdList.length && !managerSalesScope
       ? admin.from("seguimientos_cliente").select("id, cliente_id, asesor_id, tipo, created_at").in("asesor_id", scopedAdvisorIdList).gte("created_at", start)
       : Promise.resolve(noData);
-    const cierresQuery = scopedAdvisorIdList.length
+    const cierresQuery = scopedAdvisorIdList.length && !managerSalesScope
       ? admin.from("cierres").select("id, fecha_cierre, comision, advisor_profile_id, operation_type_structured, vendedor, propiedad").eq('estado', 'activo').in("advisor_profile_id", scopedAdvisorIdList).gte("fecha_cierre", startDate)
       : Promise.resolve(noData);
-    const unstructuredCierresQuery = scopedAdvisorIdList.length
+    const unstructuredCierresQuery = scopedAdvisorIdList.length && !managerSalesScope
       ? admin.from("cierres").select("id, fecha_cierre, comision, advisor_profile_id, operation_type_structured, vendedor, propiedad").eq('estado', 'activo').is("advisor_profile_id", null).gte("fecha_cierre", startDate)
       : Promise.resolve(noData);
     const mappedSnapshotsQuery = scopedAdvisorIdList.length
@@ -311,7 +323,7 @@ export default async function handler(req, res) {
         .order("respond_last_synced_at", { ascending: false })
         .order("id", { ascending: true }))
       : Promise.resolve(noData);
-    const unassignedSnapshotsQuery = canManage && mode === "management"
+    const unassignedSnapshotsQuery = (profile.role_id === "admin" || managerWideScope) && mode === "management"
       ? fetchAllPages(() => admin
         .from("gv_respond_contact_snapshots")
         .select(RESPOND_SNAPSHOT_COLUMNS)
@@ -346,8 +358,19 @@ export default async function handler(req, res) {
     const dataError = [opportunitiesRes, citasRes, seguimientosRes, cierresRes, unstructuredCierresRes, snapshotsMissing ? { error: null } : snapshotsRes, snapshotsMissing ? { error: null } : unassignedSnapshotsRes].find((r) => r.error)?.error;
     if (dataError) throw dataError;
 
-    const scopedOpportunities = opportunitiesRes.data || [];
-    const scopedCitas = citasRes.data || [];
+    const managerScope = managerSalesScope ? scopeVerifiedSalesRentalManagementData({
+      opportunities: opportunitiesRes.data || [], citas: citasRes.data || [],
+      interventions, snapshots: snapshotsRes.data || [],
+    }) : null;
+    const scopedOpportunities = managerScope?.opportunities || opportunitiesRes.data || [];
+    const scopedCitas = managerScope?.citas || citasRes.data || [];
+    if (managerScope) {
+      interventions = managerScope.interventions;
+      historicalInterventions = scopeVerifiedSalesRentalManagementData({
+        opportunities: opportunitiesRes.data || [], snapshots: snapshotsRes.data || [],
+        interventions: historicalInterventions,
+      }).interventions;
+    }
     const scopedSeguimientos = seguimientosRes.data || [];
     const structuredCierres = cierresRes.data || [];
     const textMatchedCierres = (unstructuredCierresRes.data || [])
@@ -358,9 +381,23 @@ export default async function handler(req, res) {
       }))
       .filter((cierre) => cierre.advisor_profile_id);
     const scopedCierres = [...structuredCierres, ...textMatchedCierres];
-    const frozenRespond = respondFreshness([...(snapshotsRes.data || []), ...(unassignedSnapshotsRes.data || [])]);
-    const scopedSnapshots = RESPOND_COMMERCIAL_HOLD || snapshotsMissing ? [] : (snapshotsRes.data || []);
-    const unassignedSnapshots = RESPOND_COMMERCIAL_HOLD || snapshotsMissing ? [] : (unassignedSnapshotsRes.data || []).filter(isSalesUnassignedSnapshot);
+    // Until manager-role HTTP certification, new production recovery data is
+    // visible exclusively to Dirección/admin even if pilot flags are enabled.
+    const recoveryReading = recoveryReadEnabled()
+      && (process.env.VERCEL_ENV !== "production" || profile.role_id === "admin");
+    const notBefore = recoveryReading ? recoveryNotBefore() : null;
+    const productionPilot = recoveryReading && process.env.VERCEL_ENV === "production";
+    const allowedPilotIds = productionPilot ? new Set(recoveryPilotContactIds()) : null;
+    const inPilot = (row) => !allowedPilotIds || allowedPilotIds.has(String(row.respond_contact_id));
+    const observed = (rows) => (rows || []).filter((row) => inPilot(row) && Date.parse(row.respond_last_synced_at || "") >= Date.parse(notBefore))
+      .map((row) => ({ ...row, recoverySignal: classifyRecoverySnapshot(row, { notBefore }) }))
+      .filter((row) => row.recoverySignal.status !== "datos_insuficientes");
+    const frozenRespond = respondFreshness([...(snapshotsRes.data || []), ...(unassignedSnapshotsRes.data || [])].filter(inPilot));
+    const recoveryFresh = recoveryReading && frozenRespond.lastUpdatedAt
+      && Date.now() - Date.parse(frozenRespond.lastUpdatedAt) <= 30 * 60_000;
+    const scopedSnapshots = (RESPOND_COMMERCIAL_HOLD && !recoveryReading) || snapshotsMissing ? []
+      : observed(snapshotsRes.data).filter((row) => (!productionPilot && profile.role_id !== "gerente_ventas") || isVerifiedSalesRentalSnapshot(row));
+    const unassignedSnapshots = (RESPOND_COMMERCIAL_HOLD && !recoveryReading) || snapshotsMissing ? [] : observed(unassignedSnapshotsRes.data).filter((row) => isSalesUnassignedSnapshot(row) && (profile.role_id !== "gerente_ventas" || isVerifiedSalesRentalSnapshot(row)) && (!productionPilot || isVerifiedSalesRentalSnapshot(row)));
     const managementSnapshots = [...scopedSnapshots, ...unassignedSnapshots];
     const activeSignalContactIds = [...new Set(interventions
       .filter((intervention) => ACTIVE_INTERVENTION_STATUSES.has(intervention.status))
@@ -398,12 +435,19 @@ export default async function handler(req, res) {
       seguimientos: targetSeguimientos,
       profilesById,
     });
+    const managementCases = [...new Map(items
+      .filter((item) => classifyCommercialAttention(item).kind === "gerencia")
+      .map((item) => [item.opportunityId || item.id, item])).values()];
     const summary = calculateSummary({
       opportunities: targetOpportunities,
       snapshots: targetSnapshots,
       citas: targetCitas,
       profileId: effectiveTargetId,
     });
+    if (managerSalesScope) {
+      summary.effectiveCitas = null;
+      summary.appointmentStats = null;
+    }
 
     const advisorRows = [...visibleAdvisorIds]
       .map((id) => profilesById.get(id))
@@ -414,8 +458,12 @@ export default async function handler(req, res) {
         const advisorSnaps = scopedSnapshots.filter((snap) => snap.mapped_profile_id === advisor.id);
         const advisorCitas = scopedCitas.filter((cita) => cita.asesor_id === advisor.id);
         const advisorSummary = calculateSummary({ opportunities: advisorOpps, snapshots: advisorSnaps, citas: advisorCitas, profileId: advisor.id });
+        if (managerSalesScope) {
+          advisorSummary.effectiveCitas = null;
+          advisorSummary.appointmentStats = null;
+        }
         const availabilityNow = availability.find((a) => a.profile_id === advisor.id && a.starts_on <= today && (!a.ends_on || a.ends_on >= today));
-        const citasRequired = requiredCitasForAdvisor(advisor.id, availability, startDate, today);
+        const citasRequired = managerSalesScope ? null : requiredCitasForAdvisor(advisor.id, availability, startDate, today);
         const citaPct = kpiPct(advisorSummary.effectiveCitas, citasRequired);
         const capacityWeight = capacityForDay(advisor.id, today, availability);
         return {
@@ -428,14 +476,15 @@ export default async function handler(req, res) {
           citasRequired,
           kpiCitasPct: citaPct,
           summary: advisorSummary,
-          needsIntervention: capacityWeight > 0 && ((citaPct !== null && citaPct < 70) || advisorSummary.waitingResponses > 0 || advisorSummary.overdueActions > 0 || advisorSummary.riskOpportunities > 0),
+          needsIntervention: false,
         };
       })
       .map((row) => {
-        const signals = advisorSignals(row);
+        const signals = advisorSignals(row, managementCases.filter((item) => item.ownerId === row.id));
         const score = signals.reduce((sum, signal) => sum + signal.weight, 0);
         return {
           ...row,
+          needsIntervention: signals.length > 0,
           interventionScore: score,
           interventionSignals: signals,
           recommendedAction: recommendedAction(signals),
@@ -509,7 +558,7 @@ export default async function handler(req, res) {
             kpiCitasPct: row.kpiCitasPct,
           },
           reason,
-          explanation: `${row.name} requiere intervención por ${reason}.`,
+          explanation: `Revisar con ${row.name} qué apoyo comercial necesita: ${reason}. No implica incumplimiento.`,
           recommendedAction: row.recommendedAction,
           activeIntervention,
         };
@@ -528,6 +577,9 @@ export default async function handler(req, res) {
         reason: stuckOperationReason(opp, today),
         nextAction: opp.next_action,
         nextActionAt: opp.next_action_at,
+        attention: classifyCommercialAttention(items.find((item) => item.opportunityId === opp.id && item.type === "vencido")
+          || items.find((item) => item.opportunityId === opp.id)
+          || {}),
         respondDeepLink: respondInboxLink(opp.respond_contact_id),
       }))
       .filter((opp) => opp.reason)
@@ -536,7 +588,7 @@ export default async function handler(req, res) {
 
     const isNewClosure = (cierre) => normalize(cierre.operation_type_structured) === "nueva" || (!cierre.operation_type_structured && !normalize(cierre.propiedad).startsWith("renov"));
     const structuredNewCierres = scopedCierres.filter(isNewClosure);
-    const closureCoverage = {
+    const closureCoverage = managerSalesScope ? null : {
       structuredNew: scopedCierres.filter((c) => normalize(c.operation_type_structured) === "nueva").length,
       structuredRenewal: scopedCierres.filter((c) => normalize(c.operation_type_structured) === "renovacion").length,
       textMatchedAdvisor: textMatchedCierres.length,
@@ -544,7 +596,7 @@ export default async function handler(req, res) {
       withoutStructuredType: scopedCierres.filter((c) => c.advisor_profile_id && !c.operation_type_structured).length,
       pendingClassification: scopedCierres.filter((c) => !c.operation_type_structured).length,
     };
-    const monthClosedNew = structuredNewCierres
+    const monthClosedNew = managerSalesScope ? null : structuredNewCierres
       .reduce((sum, c) => sum + Number(c.comision || 0), 0);
     const evaluableAdvisorRows = advisorRows.filter((row) => !row.isUnassigned && row.capacityWeight > 0);
     const todayCitas = scopedCitas.filter((cita) => String(cita.fecha_hora || "").slice(0, 10) === today).length;
@@ -555,10 +607,10 @@ export default async function handler(req, res) {
       metaEquipo: META_MENSUAL_NUEVA,
       cerradoNuevo: monthClosedNew,
       pipeline: scopedOpportunities.filter((opp) => opp.operation_type === "nueva" && !["cierre_ganado", "cierre_perdido"].includes(opp.stage)).reduce((sum, opp) => sum + Number(opp.estimated_commission || 0), 0),
-      citasEquipo: scopedCitas.filter((cita) => citaConfirmationStatus(cita) === "realizada").length,
-      citasRequeridasAcumuladas,
-      citasHoy: todayCitas,
-      citasRequeridasHoy,
+      citasEquipo: managerSalesScope ? null : scopedCitas.filter((cita) => citaConfirmationStatus(cita) === "realizada").length,
+      citasRequeridasAcumuladas: managerSalesScope ? null : citasRequeridasAcumuladas,
+      citasHoy: managerSalesScope ? null : todayCitas,
+      citasRequeridasHoy: managerSalesScope ? null : citasRequeridasHoy,
       asesoresRequierenIntervencion: peoplePriorities.length,
       intervencionesPorRegistrar: interventionsPendingRegister,
       intervencionesActivas: activeInterventions.length,
@@ -574,7 +626,7 @@ export default async function handler(req, res) {
     };
 
     // Unknown is not zero. Frozen Respond data must not produce live KPIs.
-    if (RESPOND_COMMERCIAL_HOLD) {
+    if (RESPOND_COMMERCIAL_HOLD && !recoveryFresh) {
       summary.openConversations = null;
       summary.waitingResponses = null;
       managementSummary.clientesEsperandoRespuesta = null;
@@ -586,12 +638,14 @@ export default async function handler(req, res) {
     }
     return res.status(200).json({
       ok: true,
-      respondFreshness: frozenRespond,
+      respondFreshness: recoveryFresh
+        ? { realtime: true, notice: "Lectura incremental DEV; verificar cobertura en Respond.io", lastUpdatedAt: frozenRespond.lastUpdatedAt }
+        : frozenRespond,
       environment: process.env.APP_ENV || process.env.VERCEL_ENV || "preview",
       viewer: profile,
       capabilities: {
         respondIncrementalWorkerEnabled: isRespondIncrementalWorkerEnabled(),
-        respondFullReconciliation: profile.role_id === "admin",
+        respondFullReconciliation: false,
       },
       mode,
       target: requestedTarget || (mode === "mine" ? profile : null),
@@ -602,6 +656,7 @@ export default async function handler(req, res) {
       suggestedInterventions: peoplePriorities.filter((priority) => !priority.activeIntervention),
       operationsAttention,
       interventions: interventionsWithSignalState,
+      historicalInterventions: historicalInterventions.map((item) => ({ ...item, historical: true, signalState: null })),
       items,
       workList: items,
       dataCoverage: {
@@ -610,7 +665,8 @@ export default async function handler(req, res) {
         snapshotsMissing,
       },
       limitations: {
-        citaConfirmacion: null,
+        citaConfirmacion: managerSalesScope ? "Sólo se muestran citas vinculadas a oportunidades verificadas de Venta/Renta; el KPI completo no es calculable sin clasificar las demás." : null,
+        cierreComercial: managerSalesScope ? "Cierres y seguimientos sin tipo de servicio verificable no se incluyen ni se presentan como cero." : null,
         respondMapping: null,
         respondMigration: snapshotsMissing ? "Pendiente ejecutar la migracion de snapshots Respond.io." : null,
       },

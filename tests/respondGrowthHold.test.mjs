@@ -61,10 +61,11 @@ test('freshness is historical even when a webhook just arrived; missing date is 
 });
 test('work center omits snapshots from live metrics and exposes unavailable, not zero',async()=>{
   const source=await readFile(new URL('../pages/api/ejecutivo/work-center.js',import.meta.url),'utf8');
-  assert.match(source,/RESPOND_COMMERCIAL_HOLD \|\| snapshotsMissing \? \[\]/);
+  assert.match(source,/RESPOND_COMMERCIAL_HOLD && !recoveryReading/);
+  assert.match(source,/recoveryReadEnabled\(\)/);
   assert.match(source,/summary.openConversations = null/);
   assert.match(source,/summary.waitingResponses = null/);
-  assert.match(source,/respondFreshness: frozenRespond/);
+  assert.match(source,/respondFreshness: recoveryFresh/);
 });
 test('all snapshot views carry historical notice and last update; no current owner claim',async()=>{
   for(const path of ['components/ejecutivo/WorkCenterView.js','pages/ventas-ia-sombra.js','pages/social-routing.js']){
