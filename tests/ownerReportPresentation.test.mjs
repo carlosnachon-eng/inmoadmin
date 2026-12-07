@@ -52,17 +52,46 @@ test("vacant unit uses a catalog reference without inventing a collection", () =
   assert.equal(row.netCollected, null);
 });
 
-test("rent received in another month is not shown as net collected", () => {
+test("November rents received in December appear as paid in December, not outside the cutoff", () => {
+  const cases = [
+    { name: "central dep 104 T1", amount: 5300, payment_date: "2026-12-07" },
+    { name: "central dep 206 T2", amount: 5200, payment_date: "2026-12-01" },
+  ];
+  for (const payment of cases) {
+    const row = getOwnerReportPropertyPresentation({
+      property: { name: payment.name, rent_amount: payment.amount },
+      contract: { monthly_rent: payment.amount },
+      payment: { amount: payment.amount, status: "pagado", payment_date: payment.payment_date },
+      collectedInPeriod: false,
+      commission: payment.amount * .1,
+    });
+    assert.equal(row.status, "Cobrado en dic.");
+    assert.equal(row.netCollected, null);
+    assert.equal(row.commissionAmount, null);
+  }
+});
+
+test("paid outside the period without actual date requests verification instead of inventing a month", () => {
   const row = getOwnerReportPropertyPresentation({
     property: { rent_amount: 9000 },
     contract: { monthly_rent: 9000 },
-    payment: { amount: 9000, status: "pagado" },
+    payment: { amount: 9000, status: "pagado", payment_date: null },
     collectedInPeriod: false,
     commission: 900,
   });
-  assert.equal(row.status, "Fuera del corte");
+  assert.equal(row.status, "Pagado s/fecha");
   assert.equal(row.netCollected, null);
-  assert.equal(row.commissionAmount, null);
+});
+
+test("a paid rent allocated to a different owner period names that period, not its receipt month", () => {
+  const row = getOwnerReportPropertyPresentation({
+    property: { rent_amount: 9000 },
+    contract: { monthly_rent: 9000 },
+    payment: { amount: 9000, status: "pagado", payment_date: "2026-12-03", owner_liquidation_period: "2026-11" },
+    collectedInPeriod: false,
+    commission: 900,
+  });
+  assert.equal(row.status, "Liquidado en nov.");
 });
 
 test("orphan paid rent is explicitly marked without inventing a payment date", () => {
@@ -80,6 +109,8 @@ test("orphan paid rent is explicitly marked without inventing a payment date", (
 test("PDF calls presentation source and labels advances and pending historic adjustments", async () => {
   const source = await readFile(new URL("../pages/liquidaciones.js", import.meta.url), "utf8");
   assert.match(source, /getOwnerReportPropertyPresentation\(/);
+  assert.match(source, /pago\?\.status === "pagado" \? fmtFecha\(pago\.payment_date\)/);
+  assert.match(source, /Las rentas cobradas en otro mes/);
   assert.match(source, /vista\.rentSource === "catalogo"/);
   assert.match(source, /Sin cargo en corte|vista\.status/);
   assert.match(source, /adelanto\\b/i);
