@@ -1232,20 +1232,20 @@ export default function Liquidaciones() {
       doc.text(fmt(rentaDirecta), 105, lineY);
       lineY += 7;
       doc.setFont("helvetica", "normal"); doc.setTextColor(74, 74, 74);
-      doc.text(`Rentas del periodo en Emporio:`, 18, lineY);
+      doc.text(`Rentas incluidas por Emporio:`, 18, lineY);
       doc.setFont("helvetica", "bold");
       doc.text(fmt(rentaEmporio), 105, lineY);
       doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(122, 122, 122);
-      doc.text(`(${numPagados} de ${pagosTotalesMesResumen.length} rentas pagadas)`, 140, lineY);
+      doc.text(`(${numPagados}/${pagosTotalesMesResumen.length} del mes incluidas)`, 140, lineY);
       doc.setFontSize(9);
       lineY += 7;
     } else {
       doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(74, 74, 74);
-      doc.text(`Rentas del periodo cobradas:`, 18, lineY);
+      doc.text(`Rentas incluidas en este corte:`, 18, lineY);
       doc.setFont("helvetica", "bold");
       doc.text(fmt(totalRentaProp), 105, lineY);
       doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(122, 122, 122);
-      doc.text(`(${numPagados} de ${pagosTotalesMesResumen.length} rentas pagadas)`, 140, lineY);
+      doc.text(`(${numPagados}/${pagosTotalesMesResumen.length} del mes incluidas)`, 140, lineY);
       doc.setFontSize(9);
       lineY += 7;
     }
@@ -1431,21 +1431,29 @@ export default function Liquidaciones() {
           vista.commissionAmount === null ? "—" : fmt(vista.commissionAmount),
           vista.netCollected === null ? "—" : fmt(vista.netCollected),
           pago?.due_date ? fmtFecha(pago.due_date) : (c ? `Día ${c.payment_day}` : "—"),
-          cobradoEnCorte ? fmtFecha(pago.payment_date) : "—",
+          pago?.status === "pagado" ? fmtFecha(pago.payment_date) : "—",
           vista.status,
         ];
       }),
       styles: { fontSize: 8, cellPadding: 3 }, headStyles: headStyle, alternateRowStyles: altRow,
       didParseCell: (data) => {
         if (data.section === "body" && data.column.index === 7) {
-          if (data.cell.raw === "Pagado") { data.cell.styles.textColor = [6, 95, 70]; data.cell.styles.fontStyle = "bold"; }
+          if (data.cell.raw === "Pagado" || data.cell.raw === "Cobrado después") { data.cell.styles.textColor = [6, 95, 70]; data.cell.styles.fontStyle = "bold"; }
           if (data.cell.raw === "Atrasado") { data.cell.styles.textColor = [185, 28, 60]; data.cell.styles.fontStyle = "bold"; }
-          if (data.cell.raw === "Pendiente" || data.cell.raw === "Fuera del corte") { data.cell.styles.textColor = [146, 64, 14]; data.cell.styles.fontStyle = "bold"; }
+          if (data.cell.raw === "Pendiente" || String(data.cell.raw).startsWith("Cobrado en ") || String(data.cell.raw).startsWith("Liquidado en ")) { data.cell.styles.textColor = [146, 64, 14]; data.cell.styles.fontStyle = "bold"; }
         }
       },
       margin: tableMargin,
     });
-    y = doc.lastAutoTable.finalY + 12;
+    y = doc.lastAutoTable.finalY + 7;
+    if (pagosMesPDF.some(p => p.status === "pagado" && !paymentCollectedInPeriod(p, periodKey))) {
+      if (y > 260) { doc.addPage(); y = 16; }
+      doc.setFont("helvetica", "italic"); doc.setFontSize(7.5); doc.setTextColor(110, 110, 110);
+      const notaCobros = doc.splitTextToSize("Las rentas cobradas en otro mes aparecen con su fecha real, pero no se incluyen en el liquido de este corte.", 180);
+      doc.text(notaCobros, 14, y);
+      y += notaCobros.length * 4 + 6;
+    }
+    y += 5;
     if (y > 230) { doc.addPage(); y = 15; }
 
     // Renta vencida en otro periodo pero recibida en este mes: aparece
