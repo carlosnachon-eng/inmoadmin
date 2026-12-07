@@ -247,3 +247,55 @@ test("without an explicit owner period, a November rent paid Dec 3 still falls i
   assert.equal(paymentCollectedInPeriod(normalPayment, "2026-11"), false);
   assert.equal(paymentCollectedInPeriod(normalPayment, "2026-12"), true);
 });
+
+test("Ignacio: October rent already settled is excluded, December receipts of November rents are included once", () => {
+  const ignacio = "ignacio@example.com";
+  const properties = [
+    { name: "central dep 104 T1", owner_email: ignacio },
+    { name: "central dep 206 T2", owner_email: ignacio },
+  ];
+  const contracts = [
+    { id: "c104", property_name: "central dep 104 T1", status: "activo", monthly_rent: 5300,
+      start_date: "2026-09-01", end_date: "2027-09-01", rent_receiver: "inmobiliaria",
+      commission_type: "porcentaje", commission_value: 10 },
+    { id: "c206", property_name: "central dep 206 T2", status: "activo", monthly_rent: 5200,
+      start_date: "2026-10-01", end_date: "2027-10-01", rent_receiver: "inmobiliaria",
+      commission_type: "porcentaje", commission_value: 10 },
+  ];
+  const payments = [
+    { id: "old-oct-104", property_name: "central dep 104 T1", contract_id: "c104",
+      due_date: "2026-10-22", payment_date: "2026-11-07", amount: 5300, status: "pagado",
+      recibido_por: "emporio", owner_liquidation_period: "2026-10" },
+    { id: "nov-104", property_name: "central dep 104 T1", contract_id: "c104",
+      due_date: "2026-11-22", payment_date: "2026-12-07", amount: 5300, status: "pagado",
+      recibido_por: "emporio", owner_liquidation_period: "2026-11" },
+    { id: "nov-206", property_name: "central dep 206 T2", contract_id: "c206",
+      due_date: "2026-11-25", payment_date: "2026-12-01", amount: 5200, status: "pagado",
+      recibido_por: "emporio", owner_liquidation_period: "2026-11" },
+  ];
+  const ownerBalanceConfirmations = [{ owner_email: ignacio, period_key: "2026-11",
+    opening_balance: -22, confirmed_by: "Dirección", reason: "October settled previously" }];
+  const base = { ownerEmail: ignacio, properties, contracts, payments, ownerPayments: [],
+    propertyExpenses: [], maintenanceTickets: [], cashMovements: [], ownerBalanceConfirmations };
+  const november = calculateOwnerLiquidation({ ...base, period: "2026-11" });
+  assert.equal(november.collectedRentCount, 2);
+  assert.deepEqual(new Set(november.collectedRents.map(p => p.id)), new Set(["nov-104", "nov-206"]));
+  assert.equal(november.totalCollectedRent, 10500);
+  assert.equal(november.totalCommission, 1050);
+  assert.equal(november.priorBalance, -22);
+  assert.equal(november.totalLiquid, 9428);
+  assert.equal(paymentCollectedInPeriod(payments[0], "2026-11"), false);
+  assert.equal(paymentCollectedInPeriod(payments[1], "2026-12"), false);
+  assert.equal(paymentCollectedInPeriod(payments[2], "2026-12"), false);
+  assert.equal(payments[1].payment_date, "2026-12-07");
+  assert.equal(payments[2].payment_date, "2026-12-01");
+});
+
+test("owner report has a non-additive breakdown of cross-month receipts with commission and net", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const text = await readFile(new URL("../pages/liquidaciones.js", import.meta.url), "utf8");
+  assert.match(text, /Rentas de este corte cobradas posteriormente/);
+  assert.match(text, /pagosPosterioresIncluidos\.map/);
+  assert.match(text, /Administración", "Líquido incluido"/);
+  assert.match(text, /Estos importes y sus comisiones ya estan incluidos/);
+});

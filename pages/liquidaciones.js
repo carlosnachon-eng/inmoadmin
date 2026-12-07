@@ -1456,8 +1456,38 @@ export default function Liquidaciones() {
     y += 5;
     if (y > 230) { doc.addPage(); y = 15; }
 
-    // Renta vencida en otro periodo pero recibida en este mes: aparece
-    // únicamente en el corte del cobro real, nunca en el de vencimiento.
+    // Cobros posteriores al vencimiento que Direccion imputa expresamente
+    // al mes reportado: desglose informativo YA INCLUIDO en el resumen.
+    const pagosPosterioresIncluidos = pagosMesPDF.filter(p =>
+      paymentCollectedInPeriod(p, periodKey)
+      && p.status === "pagado"
+      && p.payment_date
+      && String(p.payment_date).slice(0, 7) > periodKey
+    );
+    if (pagosPosterioresIncluidos.length > 0) {
+      y = sectionTitle("Rentas de este corte cobradas posteriormente", y);
+      autoTable(doc, {
+        startY: y,
+        head: [["Propiedad", "Renta", "Administración", "Líquido incluido", "Cobrado el"]],
+        body: pagosPosterioresIncluidos.map(p => {
+          const c = contratosProp.find(row => String(row.id) === String(p.contract_id));
+          const com = c ? administrationCommissionForPeriod(c, propertyExpenses, periodKey) : 0;
+          return [c?.property_name || p.property_name || "—", fmt(p.amount), fmt(com),
+            fmt((p.amount || 0) - com), fmtFecha(p.payment_date)];
+        }),
+        styles: { fontSize: 8, cellPadding: 3 }, headStyles: headStyle,
+        alternateRowStyles: altRow, margin: tableMargin,
+      });
+      y = doc.lastAutoTable.finalY + 5;
+      if (y > 265) { doc.addPage(); y = 16; }
+      doc.setFont("helvetica", "italic"); doc.setFontSize(7.5); doc.setTextColor(90, 90, 90);
+      doc.text("Estos importes y sus comisiones ya estan incluidos en el resumen financiero; no se suman nuevamente.", 15, y, { maxWidth: 180 });
+      y += 10;
+      if (y > 230) { doc.addPage(); y = 15; }
+    }
+
+    // Rentas de otros periodos aun no liquidadas, cobradas en el mes del corte.
+    // No listar operaciones cuya liquidacion fue atribuida al corte anterior.
     const cobrosRezagoEnCorte = (pagosFrescos || []).filter(p =>
       paymentCollectedInPeriod(p, periodKey) && !(p.due_date || "").startsWith(periodKey)
     );
