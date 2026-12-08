@@ -110,6 +110,98 @@ test('multiple published properties preserve price/currency/code and never expos
 test('production configuration uses only synthetic source in isolated test and labels result accurately',async()=>{
   const f=fixture({cfg:production()}),r=await f.invoke();assert.equal(r.statusCode,200);assert.equal(r.body.data_environment,'production');assert.equal(f.reads,1);
 });
+test('bare EMP code selects exact lookup before general search',async()=>{
+  for (const code of ['EMP-MV7662ZQ','EMP-QA-SECOND']) {
+    const calls=[];
+    const handler=createCommercialInventoryHandler({
+      sharedControl:{consume:async()=>1,check:async()=>1},
+      getDb:()=>({from:()=>{throw Error('broad_search_must_not_run');}}),
+      exactLookup:async(_db,args)=>{
+        calls.push(args);
+        return {listings:[{publicId:code,publicUrl:`https://www.emporioinmobiliario.com.mx/propiedades/${code}`,
+          title:'Ficha sintética para prueba',operation:'sale',price:2650000,currency:'MXN',
+          propertyType:'Casa',city:'Puebla',bedrooms:3,bathrooms:2.5,listingStatus:'published'}],
+          searchEvidence:{status:'matched'}};
+      },env:()=>production(),now:()=>at,
+    });
+    const q=`reference=${code}&keyword=~&operation=none&city=none&propertyType=none&maxPrice=none&currency=none`;
+    const res=response();res.setHeader=()=>{};
+    await handler(req(q),res);
+    assert.equal(res.statusCode,200);
+    assert.equal(res.body.status,'matched');
+    assert.equal(res.body.scope,'exact_public_listing');
+    assert.equal(res.body.results[0].public_code,code);
+    assert.equal(res.body.results[0].listing_status,'published');
+    assert.equal(res.body.results[0].availability,'not_confirmed');
+    assert.deepEqual(calls,[{reference:code}]);
+  }
+});
+test('public code lookup ignores conflicting inferred city, zone, type and budget',async()=>{
+  const calls=[];
+  const handler=createCommercialInventoryHandler({
+    sharedControl:{consume:async()=>1,check:async()=>1},getDb:()=>({}),
+    exactLookup:async(_db,args)=>{
+      calls.push(args);
+      if(args.city || args.operation || args.propertyType || args.maxPrice || args.zone)
+        return {listings:[],searchEvidence:{status:'empty'}};
+      return {listings:[{publicId:'EMP-MV7662ZQ',publicUrl:'https://www.emporioinmobiliario.com.mx/propiedades/EMP-MV7662ZQ',
+        title:'Casa en Venta en Residencial Marsella, La Carcaña | Puebla',operation:'sale',price:2650000,
+        currency:'MXN',propertyType:'Casa',city:'San Pedro Cholula',bedrooms:3,bathrooms:2.5,
+        listingStatus:'published'}],searchEvidence:{status:'matched'}};
+    },env:()=>production(),now:()=>at,
+  });
+  const q='reference=EMP-MV7662ZQ&keyword=Marsella&operation=sale&city=Puebla&propertyType=Casa&maxPrice=2500000&currency=MXN&zone=Carca%C3%B1a';
+  const res=response();res.setHeader=()=>{};
+  await handler(req(q),res);
+  assert.equal(res.statusCode,200);
+  assert.equal(res.body.status,'matched');
+  assert.equal(res.body.results[0].city,'San Pedro Cholula');
+  assert.deepEqual(res.body.filters,{});
+  assert.deepEqual(calls,[{reference:'EMP-MV7662ZQ'}]);
+});
+test('without a public code, general and keyword filters remain intact',async()=>{
+  const general=fixture({rows:[listing({operacion:'sale',ciudad:'Puebla',tipo:'Casa',precio:'2000000',
+    titulo:'Casa en La Carcaña',public_id:'EMP-QA-GENERAL'})]});
+  const generalResult=await general.invoke(req('operation=sale&city=Puebla&propertyType=Casa&zone=Carca%C3%B1a'));
+  assert.equal(generalResult.statusCode,200);
+  assert.equal(generalResult.body.status,'matched');
+  assert.equal(generalResult.body.results[0].public_code,'EMP-QA-GENERAL');
+  assert.deepEqual(generalResult.body.filters,{operation:'sale',city:'Puebla',propertyType:'Casa',zone:'Carcaña'});
+  const calls=[];
+  const keywordHandler=createCommercialInventoryHandler({
+    sharedControl:{consume:async()=>1,check:async()=>1},getDb:()=>({}),
+    exactLookup:async(_db,args)=>{calls.push(args);return {listings:[],searchEvidence:{status:'empty'}};},
+    env:()=>production(),now:()=>at,
+  });
+  const keywordResult=response();keywordResult.setHeader=()=>{};
+  await keywordHandler(req('keyword=Marsella&reference=~&operation=sale&city=Puebla&propertyType=Casa'),keywordResult);
+  assert.equal(keywordResult.statusCode,200);
+  assert.deepEqual(calls,[{keyword:'Marsella',operation:'sale',city:'Puebla',propertyType:'Casa'}]);
+});
+test('unknown, malformed and technically failed EMP lookups stay distinct',async()=>{
+  let calls=0;
+  const handler=createCommercialInventoryHandler({
+    sharedControl:{consume:async()=>1,check:async()=>1},getDb:()=>({}),
+    exactLookup:async()=>{calls++;return {listings:[],searchEvidence:{status:'empty'}};},
+    env:()=>production(),now:()=>at,
+  });
+  const invoke=async q=>{const res=response();res.setHeader=()=>{};await handler(req(q),res);return res;};
+  const unknown=await invoke('reference=EMP-QA-UNKNOWN');
+  assert.equal(unknown.statusCode,200);
+  assert.equal(unknown.body.status,'needs_clarification');
+  assert.deepEqual(unknown.body.missing_fields,['listing_reference']);
+  const malformed=await invoke('reference=EMP-INVALID%20CODE');
+  assert.equal(malformed.statusCode,400);
+  assert.equal(calls,1);
+  const failed=createCommercialInventoryHandler({sharedControl:{consume:async()=>1,check:async()=>1},getDb:()=>({}),
+    exactLookup:async()=>{throw Error('upstream_private_detail');},env:()=>production(),now:()=>at});
+  const responseFailed=response();responseFailed.setHeader=()=>{};
+  await failed(req('reference=EMP-MV7662ZQ'),responseFailed);
+  assert.equal(responseFailed.statusCode,503);
+  assert.equal(responseFailed.body.status,'error');
+  assert.equal(responseFailed.body.code,'source_unavailable');
+  assert.doesNotMatch(JSON.stringify(responseFailed.body),/upstream_private_detail/);
+});
 test('filter validation rejects budget, person/contract IDs, injections, duplicate and array parameters',async()=>{
   for(const q of [params+'&budget=100',params+'&contractId=private',params+'&city=Puebla',params+'&select=*',
     'operation=sale&city=Puebla%25&propertyType=Casa']){
