@@ -43,3 +43,20 @@ cobro manual al propietario y no reduce un saldo de renta inexistente en caja.
 
 Ni el cálculo ni el Centro Operativo crean movimientos de caja, cobran
 comisiones o ejecutan liquidaciones.
+
+
+## Primera renta de colocación nueva
+
+Cuando se coloca un **inquilino nuevo**, la primera renta del contrato no genera
+honorarios adicionales de administración: la colocación se cobra por separado.
+La exención se registra a nivel de **contrato y primer periodo de renta** con
+`ADMIN_EXENTA_PRIMER_MES:AAAA-MM` en las notas del contrato. Esto preserva la
+fecha real de cobro y el mes atribuido a la liquidación del propietario.
+La exención no modifica el porcentaje pactado, no afecta rentas posteriores,
+ni se aplica por defecto a renovaciones del mismo inquilino. La excepción
+`ADMIN_COBRAR_PRIMER_MES` requiere decisión expresa de Dirección en notas.
+
+La misma regla aplica al cálculo del corte, al PDF y a la generación/marcado
+de `comisiones_admin`: no se genera ni se retiene una segunda comisión de
+administración en el periodo exento. Las comisiones de colocación son un
+concepto independiente que no se modifica por esta regla.

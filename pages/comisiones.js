@@ -4,6 +4,7 @@ import { supabase } from "../lib/supabase";
 import { PageHeader, brand } from "../components/Layout";
 import { usePermiso, SinAcceso } from "../lib/permisos";
 import { propertiesByName, propertyWasAdministeredInPeriod } from "../lib/administrationService";
+import { administrationCommissionForPeriod } from "../lib/operaciones/ownerLiquidation";
 
 const fmt = (n) => new Intl.NumberFormat("es-MX", {
   style: "currency", currency: "MXN", minimumFractionDigits: 0
@@ -122,7 +123,9 @@ export default function Comisiones() {
     const contratosAdministrados = contracts.filter(c =>
       propertyWasAdministeredInPeriod(propertyMap.get(c.property_name), periodo)
     );
-    const sinRegistro = contratosAdministrados.filter(c => !yaExisten.includes(c.id));
+    const sinRegistro = contratosAdministrados.filter(c =>
+      !yaExisten.includes(c.id) && administrationCommissionForPeriod(c, [], periodo) > 0
+    );
 
     if (sinRegistro.length === 0) {
       showToast("Las comisiones de este periodo ya están generadas", false);
@@ -133,7 +136,7 @@ export default function Comisiones() {
     const nuevas = sinRegistro.map(c => ({
       contract_id: c.id,
       periodo,
-      monto: calcComision(c),
+      monto: administrationCommissionForPeriod(c, [], periodo),
       tipo: c.rent_receiver === "inmobiliaria" ? "automatica" : "manual",
       status: "pendiente", // siempre pendiente al generar — se cobra al liquidar o manualmente
       fecha_cobro: null,

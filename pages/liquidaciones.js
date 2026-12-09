@@ -453,7 +453,11 @@ export default function Liquidaciones() {
       .eq("tipo", "automatica")
       .eq("status", "pendiente");
 
-    const comisionesPendientes = data || [];
+    // No registrar como cobrada una administración exenta en este corte.
+    const comisionesPendientes = (data || []).filter(row => {
+      const contract = contratosProp.find(c => String(c.id) === String(row.contract_id));
+      return contract && administrationCommissionForPeriod(contract, propertyExpenses, periodo) > 0;
+    });
     const totalComision = comisionesPendientes.reduce((a, c) => a + (c.monto || 0), 0);
     return { periodo, contratosProp, comisionesPendientes, totalComision };
   };
@@ -890,6 +894,7 @@ export default function Liquidaciones() {
     const saldoAnterior = liquidation.priorBalance;
     const deudaPropietario = liquidation.ownerDebt;
     const comisionExentaRenovacion = liquidation.totalCommissionWaivedByRenewal;
+    const comisionExentaPrimeraRenta = liquidation.totalCommissionWaivedByFirstRent || 0;
     const ingresoExtraordinario = liquidation.extraordinaryIncome || 0;
     const devolucionesAjustes = liquidation.extraordinaryOutflows || 0;
     const comisionExtraordinaria = liquidation.extraordinaryCommission || 0;
@@ -1153,6 +1158,7 @@ export default function Liquidaciones() {
     const ajustesPendientesAnteriores = liquidation.pendingAdjustmentBalance || 0;
     const deudaPropietario = liquidation.ownerDebt;
     const comisionExentaRenovacion = liquidation.totalCommissionWaivedByRenewal;
+    const comisionExentaPrimeraRenta = liquidation.totalCommissionWaivedByFirstRent || 0;
     const ingresoExtraordinario = liquidation.extraordinaryIncome || 0;
     const devolucionesAjustes = liquidation.extraordinaryOutflows || 0;
     const comisionExtraordinaria = liquidation.extraordinaryCommission || 0;
@@ -1209,7 +1215,7 @@ export default function Liquidaciones() {
       const mesMes2 = fechaCorte.toLocaleDateString("es-MX", { month: "long" }).toLowerCase();
       return desc.includes(mesMes2) && desc.includes(String(anioCorte)) && l.status === "pagado";
     });
-    const extraLines = (costoMantPropTotal > 0 ? 1 : 0) + (anticipoMantProp > 0 ? 2 : 0) + (saldoPendienteAnteriores > 0 ? 1 : 0) + (saldoPendienteMesActual > 0 ? 1 : 0) + (gastosOpProp > 0 ? 1 : 0) + (totalAdelanto > 0 && !yaLiquidadoPre ? 1 : 0) + (rentaDirecta > 0 ? 1 : 0) + (totalComYaCobrada > 0 ? 1 : 0) + (totalComProp > 0 ? 1 : 0) + (saldoAnteriorProp !== 0 ? 1 : 0) + (ajustesPendientesAnteriores > 0 ? 1 : 0) + (comisionExentaRenovacion > 0 ? 1 : 0) + (ingresoExtraordinario > 0 ? 1 : 0) + (devolucionesAjustes > 0 ? 1 : 0) + (comisionExtraordinaria > 0 ? 1 : 0);
+    const extraLines = (costoMantPropTotal > 0 ? 1 : 0) + (anticipoMantProp > 0 ? 2 : 0) + (saldoPendienteAnteriores > 0 ? 1 : 0) + (saldoPendienteMesActual > 0 ? 1 : 0) + (gastosOpProp > 0 ? 1 : 0) + (totalAdelanto > 0 && !yaLiquidadoPre ? 1 : 0) + (rentaDirecta > 0 ? 1 : 0) + (totalComYaCobrada > 0 ? 1 : 0) + (totalComProp > 0 ? 1 : 0) + (saldoAnteriorProp !== 0 ? 1 : 0) + (ajustesPendientesAnteriores > 0 ? 1 : 0) + (comisionExentaRenovacion > 0 ? 1 : 0) + (comisionExentaPrimeraRenta > 0 ? 1 : 0) + (ingresoExtraordinario > 0 ? 1 : 0) + (devolucionesAjustes > 0 ? 1 : 0) + (comisionExtraordinaria > 0 ? 1 : 0);
     const boxH = 28 + extraLines * 7;
 
     doc.setFillColor(185, 28, 60); doc.rect(14, y, 182, 7, "F");
@@ -1232,20 +1238,20 @@ export default function Liquidaciones() {
       doc.text(fmt(rentaDirecta), 105, lineY);
       lineY += 7;
       doc.setFont("helvetica", "normal"); doc.setTextColor(74, 74, 74);
-      doc.text(`Rentas del periodo en Emporio:`, 18, lineY);
+      doc.text(`Rentas incluidas por Emporio:`, 18, lineY);
       doc.setFont("helvetica", "bold");
       doc.text(fmt(rentaEmporio), 105, lineY);
       doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(122, 122, 122);
-      doc.text(`(${numPagados} de ${pagosTotalesMesResumen.length} rentas pagadas)`, 140, lineY);
+      doc.text(`(${numPagados}/${pagosTotalesMesResumen.length} del mes incluidas)`, 140, lineY);
       doc.setFontSize(9);
       lineY += 7;
     } else {
       doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(74, 74, 74);
-      doc.text(`Rentas del periodo cobradas:`, 18, lineY);
+      doc.text(`Rentas incluidas en este corte:`, 18, lineY);
       doc.setFont("helvetica", "bold");
       doc.text(fmt(totalRentaProp), 105, lineY);
       doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(122, 122, 122);
-      doc.text(`(${numPagados} de ${pagosTotalesMesResumen.length} rentas pagadas)`, 140, lineY);
+      doc.text(`(${numPagados}/${pagosTotalesMesResumen.length} del mes incluidas)`, 140, lineY);
       doc.setFontSize(9);
       lineY += 7;
     }
@@ -1275,6 +1281,13 @@ export default function Liquidaciones() {
       doc.text("Administración exenta por renovación:", 18, lineY);
       doc.setFont("helvetica", "bold"); doc.setTextColor(6, 95, 70);
       doc.text(fmt(comisionExentaRenovacion), 105, lineY);
+      lineY += 7;
+      doc.setFont("helvetica", "normal"); doc.setTextColor(74, 74, 74);
+    }
+    if (comisionExentaPrimeraRenta > 0) {
+      doc.text("Administración exenta por primer mes:", 18, lineY);
+      doc.setFont("helvetica", "bold"); doc.setTextColor(6, 95, 70);
+      doc.text(fmt(comisionExentaPrimeraRenta), 105, lineY);
       lineY += 7;
       doc.setFont("helvetica", "normal"); doc.setTextColor(74, 74, 74);
     }
@@ -1431,25 +1444,63 @@ export default function Liquidaciones() {
           vista.commissionAmount === null ? "—" : fmt(vista.commissionAmount),
           vista.netCollected === null ? "—" : fmt(vista.netCollected),
           pago?.due_date ? fmtFecha(pago.due_date) : (c ? `Día ${c.payment_day}` : "—"),
-          cobradoEnCorte ? fmtFecha(pago.payment_date) : "—",
+          pago?.status === "pagado" ? fmtFecha(pago.payment_date) : "—",
           vista.status,
         ];
       }),
       styles: { fontSize: 8, cellPadding: 3 }, headStyles: headStyle, alternateRowStyles: altRow,
       didParseCell: (data) => {
         if (data.section === "body" && data.column.index === 7) {
-          if (data.cell.raw === "Pagado") { data.cell.styles.textColor = [6, 95, 70]; data.cell.styles.fontStyle = "bold"; }
+          if (data.cell.raw === "Pagado" || data.cell.raw === "Cobrado después") { data.cell.styles.textColor = [6, 95, 70]; data.cell.styles.fontStyle = "bold"; }
           if (data.cell.raw === "Atrasado") { data.cell.styles.textColor = [185, 28, 60]; data.cell.styles.fontStyle = "bold"; }
-          if (data.cell.raw === "Pendiente" || data.cell.raw === "Fuera del corte") { data.cell.styles.textColor = [146, 64, 14]; data.cell.styles.fontStyle = "bold"; }
+          if (data.cell.raw === "Pendiente" || String(data.cell.raw).startsWith("Cobrado en ") || String(data.cell.raw).startsWith("Liquidado en ")) { data.cell.styles.textColor = [146, 64, 14]; data.cell.styles.fontStyle = "bold"; }
         }
       },
       margin: tableMargin,
     });
-    y = doc.lastAutoTable.finalY + 12;
+    y = doc.lastAutoTable.finalY + 7;
+    if (pagosMesPDF.some(p => p.status === "pagado" && !paymentCollectedInPeriod(p, periodKey))) {
+      if (y > 260) { doc.addPage(); y = 16; }
+      doc.setFont("helvetica", "italic"); doc.setFontSize(7.5); doc.setTextColor(110, 110, 110);
+      const notaCobros = doc.splitTextToSize("Las rentas cobradas en otro mes aparecen con su fecha real, pero no se incluyen en el liquido de este corte.", 180);
+      doc.text(notaCobros, 14, y);
+      y += notaCobros.length * 4 + 6;
+    }
+    y += 5;
     if (y > 230) { doc.addPage(); y = 15; }
 
-    // Renta vencida en otro periodo pero recibida en este mes: aparece
-    // únicamente en el corte del cobro real, nunca en el de vencimiento.
+    // Cobros posteriores al vencimiento que Direccion imputa expresamente
+    // al mes reportado: desglose informativo YA INCLUIDO en el resumen.
+    const pagosPosterioresIncluidos = pagosMesPDF.filter(p =>
+      paymentCollectedInPeriod(p, periodKey)
+      && p.status === "pagado"
+      && p.payment_date
+      && String(p.payment_date).slice(0, 7) > periodKey
+    );
+    if (pagosPosterioresIncluidos.length > 0) {
+      y = sectionTitle("Rentas de este corte cobradas posteriormente", y);
+      autoTable(doc, {
+        startY: y,
+        head: [["Propiedad", "Renta", "Administración", "Líquido incluido", "Cobrado el"]],
+        body: pagosPosterioresIncluidos.map(p => {
+          const c = contratosProp.find(row => String(row.id) === String(p.contract_id));
+          const com = c ? administrationCommissionForPeriod(c, propertyExpenses, periodKey) : 0;
+          return [c?.property_name || p.property_name || "—", fmt(p.amount), fmt(com),
+            fmt((p.amount || 0) - com), fmtFecha(p.payment_date)];
+        }),
+        styles: { fontSize: 8, cellPadding: 3 }, headStyles: headStyle,
+        alternateRowStyles: altRow, margin: tableMargin,
+      });
+      y = doc.lastAutoTable.finalY + 5;
+      if (y > 265) { doc.addPage(); y = 16; }
+      doc.setFont("helvetica", "italic"); doc.setFontSize(7.5); doc.setTextColor(90, 90, 90);
+      doc.text("Estos importes y sus comisiones ya estan incluidos en el resumen financiero; no se suman nuevamente.", 15, y, { maxWidth: 180 });
+      y += 10;
+      if (y > 230) { doc.addPage(); y = 15; }
+    }
+
+    // Rentas de otros periodos aun no liquidadas, cobradas en el mes del corte.
+    // No listar operaciones cuya liquidacion fue atribuida al corte anterior.
     const cobrosRezagoEnCorte = (pagosFrescos || []).filter(p =>
       paymentCollectedInPeriod(p, periodKey) && !(p.due_date || "").startsWith(periodKey)
     );

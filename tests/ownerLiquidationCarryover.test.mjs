@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   administrationCommissionForPeriod,
   calculateOwnerLiquidation,
+  firstMonthPlacementAdminWaived,
+  firstNewPlacementRentPeriod,
 } from "../lib/operaciones/ownerLiquidation.js";
 
 const ownerEmail = "owner@example.com";
@@ -96,4 +98,70 @@ test("a full settlement is the carryover baseline", () => {
   });
   assert.equal(result.carryBasedOnSettledPeriod, "2026-08");
   assert.equal(result.priorBalance, 13040);
+});
+
+test("Ignacio November: new placements 205 and 206 waive their first administration month", () => {
+  const ignacio = "ignacio@example.com";
+  const novemberNew = [
+    { id:"new-205",property_name:"central dep 205 T2",tenant_name:"Roberto Arturo Rivas Viveros",
+      start_date:"2026-11-20",end_date:"2027-11-19",monthly_rent:5200,
+      commission_type:"porcentaje",commission_value:10,rent_receiver:"inmobiliaria",
+      status:"activo",notes:"ADMIN_EXENTA_PRIMER_MES:2026-11 | Nueva colocación" },
+    { id:"new-206",property_name:"central dep 206 T2",tenant_name:"Jaime Nuñez Castillo",
+      start_date:"2026-11-25",end_date:"2027-11-24",monthly_rent:5200,
+      commission_type:"porcentaje",commission_value:10,rent_receiver:"inmobiliaria",
+      status:"activo",notes:"ADMIN_EXENTA_PRIMER_MES:2026-11 | Nueva colocación" },
+  ];
+  assert.equal(administrationCommissionForPeriod(novemberNew[0], [], "2026-11"), 0);
+  assert.equal(administrationCommissionForPeriod(novemberNew[1], [], "2026-11"), 0);
+  assert.equal(administrationCommissionForPeriod(novemberNew[0], [], "2026-12"), 520);
+  assert.equal(administrationCommissionForPeriod(novemberNew[1], [], "2026-12"), 520);
+
+  const inputs = {
+    ownerEmail: ignacio,
+    period: "2026-11",
+    contracts: novemberNew,
+    properties: novemberNew.map(c => ({ id:c.id, name:c.property_name,owner_email:ignacio })),
+    payments: novemberNew.map(c => ({
+      contract_id:c.id,property_name:c.property_name,status:"pagado",recibido_por:"emporio",
+      amount:5200,due_date:c.start_date,payment_date:c.id==="new-205" ? "2026-11-27":"2026-12-01",
+      owner_liquidation_period:"2026-11"
+    })),
+    propertyExpenses: [],maintenanceTickets:[],ownerPayments:[],cashMovements:[]
+  };
+  const nov = calculateOwnerLiquidation(inputs);
+  assert.equal(nov.totalCollectedRent, 10400);
+  assert.equal(nov.totalCommission, 0);
+  assert.equal(nov.totalCommissionAccrued, 0);
+  assert.equal(nov.totalCommissionWaivedByFirstRent, 1040);
+  assert.equal(nov.totalLiquid, 10400);
+  const dec = calculateOwnerLiquidation({...inputs,period:"2026-12",payments:
+    inputs.payments.map((p,i) => ({...p,owner_liquidation_period:"2026-12",
+      due_date:i ? "2026-12-25":"2026-12-20",payment_date:i ? "2026-12-28":"2026-12-22"}))});
+  assert.equal(dec.totalCommission, 1040);
+  assert.equal(dec.totalCommissionWaivedByFirstRent, 0);
+  assert.equal(dec.totalLiquid, 9360);
+});
+
+test("first placement helper excludes renewals to same tenant and uses first scheduled due month", () => {
+  const newContract = { id:"new",property_name:"central dep 205 T2",tenant_name:"Nuevo Inquilino",
+    start_date:"2026-11-20",notes:"" };
+  const oldContract = { id:"old",property_name:"central dep 205 T2",tenant_name:"Antiguo Inquilino" };
+  assert.equal(firstNewPlacementRentPeriod(newContract, [oldContract], "2026-11-20"), "2026-11");
+  assert.equal(firstNewPlacementRentPeriod(newContract, [{...oldContract,tenant_name:"Nuevo Inquilino"}], "2026-11-20"), null);
+  assert.equal(firstNewPlacementRentPeriod(newContract, [], "2026-12-05"), "2026-12");
+  assert.equal(firstNewPlacementRentPeriod(newContract, [], ""), null);
+  assert.equal(firstMonthPlacementAdminWaived({...newContract,notes:"ADMIN_EXENTA_PRIMER_MES:2026-11"}, "2026-11"),true);
+  assert.equal(firstMonthPlacementAdminWaived({...newContract,notes:"ADMIN_EXENTA_PRIMER_MES:2026-11"}, "2026-12"),false);
+});
+
+test("PDF, monthly commission generation and owner settlement all honor first-rent waiver", async () => {
+  const {readFile} = await import("node:fs/promises");
+  const liquidation = await readFile(new URL("../pages/liquidaciones.js",import.meta.url),"utf8");
+  const commissions = await readFile(new URL("../pages/comisiones.js",import.meta.url),"utf8");
+  const contractsPage = await readFile(new URL("../pages/contratos.js",import.meta.url),"utf8");
+  assert.match(liquidation,/Administración exenta por primer mes/);
+  assert.match(liquidation,/administrationCommissionForPeriod\(contract, propertyExpenses, periodo\) > 0/);
+  assert.match(commissions,/administrationCommissionForPeriod\(c, \[\], periodo\) > 0/);
+  assert.match(contractsPage,/firstNewPlacementRentPeriod\(data, contracts, primerVencimiento\)/);
 });
