@@ -16,6 +16,7 @@ import {
   shouldPersistRespondSnapshot,
 } from "../../../lib/ejecutivo/respondSync";
 import { reconcilePendingRespondOutgoingOrigins } from "../../../lib/shadow/outboundOrigin";
+import { recoveryNotBefore, recoveryPilotContactIds } from "../../../lib/ejecutivo/commercialRecoveryGuard.mjs";
 
 const DEFAULT_WORKER_CONTACT_LIMIT = 20;
 const SAFE_WORKER_CONTACT_LIMIT = 1;
@@ -56,7 +57,8 @@ async function authorizeWorkerRequest(req, admin) {
     .eq("id", user.id)
     .maybeSingle();
   if (profileError) throw profileError;
-  if (!profile?.active || !["admin", "gerente_ventas"].includes(profile.role_id)) return null;
+  // Manual worker execution is an operational control, not a management view.
+  if (!profile?.active || profile.role_id !== "admin") return null;
   return { kind: "manual", profile };
 }
 
@@ -123,7 +125,7 @@ async function failClaim(admin, workerId, claim, error) {
   if (failError) throw failError;
 }
 
-export default async function handler(req, res) {
+export default async function handler(req, res, pilotMode = false) {
   if (!["GET", "POST"].includes(req.method)) {
     return res.status(405).json({ ok: false, error: "Method Not Allowed" });
   }
@@ -131,18 +133,30 @@ export default async function handler(req, res) {
   try {
     assertSupabaseEnvironment();
     assertFase2AEnabled();
-    assertRespondIncrementalWorkerEnabled();
+    // The scheduled legacy path always uses the three-argument claim. Only
+    // the separately scheduled recovery lane can request pilot rows.
+    const pilot = pilotMode === true;
+    if (!pilot) assertRespondIncrementalWorkerEnabled();
     const admin = getAdminSupabase();
     const authorization = await authorizeWorkerRequest(req, admin);
     if (!authorization) return res.status(401).json({ ok: false, error: "No autorizado." });
+    if (pilot && authorization.kind === "manual" && authorization.profile.role_id !== "admin")
+      return res.status(403).json({ ok: false, error: "Piloto reservado a Dirección." });
+    if (pilot && process.env.RESPOND_RECOVERY_PILOT_ENABLED !== "true")
+      return res.status(200).json({ ok: true, skipped: "recovery_pilot_disabled" });
+
+    const notBefore = pilot ? recoveryNotBefore() : null;
+    const allowedContactIds = pilot ? recoveryPilotContactIds() : null;
 
     const workerId = randomUUID();
     const receivedBefore = new Date().toISOString();
-    const { data: claims, error: claimError } = await admin.rpc("claim_respond_webhook_contacts", {
+    const claimArgs = {
       p_worker_id: workerId,
-      p_limit: resolveWorkerContactLimit(),
+      p_limit: pilot ? Math.min(resolveWorkerContactLimit(), allowedContactIds.length) : resolveWorkerContactLimit(),
       p_received_before: receivedBefore,
-    });
+      ...(pilot ? { p_not_before: notBefore, p_allowed_contact_ids: allowedContactIds } : {}),
+    };
+    const { data: claims, error: claimError } = await admin.rpc("claim_respond_webhook_contacts", claimArgs);
     if (claimError) throw claimError;
 
     const { data: profiles, error: profilesError } = await admin
@@ -164,9 +178,11 @@ export default async function handler(req, res) {
       outboundOriginReconciliation: null,
     };
 
-    try { result.outboundOriginReconciliation = await reconcilePendingRespondOutgoingOrigins(admin); }
-    catch (error) {
-      result.outboundOriginReconciliation = { status: "retry_pending", error: String(error?.message || "origin_reconciliation_failed").slice(0, 80) };
+    if (!pilot) {
+      try { result.outboundOriginReconciliation = await reconcilePendingRespondOutgoingOrigins(admin); }
+      catch (error) {
+        result.outboundOriginReconciliation = { status: "retry_pending", error: String(error?.message || "origin_reconciliation_failed").slice(0, 80) };
+      }
     }
 
     for (const claim of claims || []) {

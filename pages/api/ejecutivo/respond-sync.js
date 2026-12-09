@@ -324,6 +324,9 @@ async function processRunBatch(admin, profiles, run) {
 
 export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method Not Allowed" });
+  // This endpoint scans historical contacts. A UI or environment flag must never
+  // make that operation available again; status reads are deliberately blocked too.
+  return res.status(410).json({ ok: false, error: "Reconciliación histórica deshabilitada." });
   let lockKey = null;
 
   try {

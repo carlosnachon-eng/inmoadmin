@@ -3,6 +3,7 @@ import RespondFreshnessNotice from "../RespondFreshnessNotice";
 import Head from "next/head";
 import Layout, { brand } from "../Layout";
 import { supabase } from "../../lib/supabase";
+import { classifyCommercialAttention } from "../../lib/ejecutivo/commercialRecoveryGuard.mjs";
 import {
   requestManagementIntervention,
   subscribeVisibleRefresh,
@@ -20,6 +21,7 @@ const fmtMoney = (value) => new Intl.NumberFormat("es-MX", {
 
 const filterItems = (items, filter) => {
   if (!filter || filter === "todos") return items;
+  if (["gerencia", "impulso", "asesor"].includes(filter)) return items.filter((item) => item.attention?.kind === filter);
   if (filter === "hoy") return items.filter((item) => item.types?.includes("hoy") || item.types?.includes("cita"));
   if (filter === "vencidos") return items.filter((item) => item.types?.includes("vencido"));
   if (filter === "sin_respuesta") return items.filter((item) => item.types?.includes("sin_respuesta"));
@@ -38,6 +40,9 @@ const tone = {
 
 const filters = [
   ["todos", "Todo"],
+  ["gerencia", "Revisión gerencial"],
+  ["impulso", "Impulso comercial"],
+  ["asesor", "Seguimiento del asesor"],
   ["hoy", "Hoy"],
   ["vencidos", "Vencidos"],
   ["sin_respuesta", "Sin respuesta"],
@@ -149,7 +154,7 @@ function displayAction(value, context = {}) {
     "negociar condiciones de renta": "Negociar condiciones de renta",
   };
   if (actionLabels[normalized]) return actionLabels[normalized];
-  return labelize(text);
+  return text.replace(/_/g, " ");
 }
 
 function normalizeKey(value) {
@@ -395,13 +400,14 @@ const interventionSignalLabels = {
   undetermined: { label: "No se puede determinar", variant: "normal" },
 };
 
-export default function WorkCenterView({ type = "advisor" }) {
-  const [session, setSession] = useState(null);
-  const [profile, setProfile] = useState(null);
-  const [loading, setLoading] = useState(true);
+export default function WorkCenterView({ type = "advisor", demoData = null, demoProfile = null }) {
+  const isVisualDemo = Boolean(demoData && demoProfile);
+  const [session, setSession] = useState(isVisualDemo ? { user: { id: demoProfile.id }, access_token: "synthetic-preview" } : null);
+  const [profile, setProfile] = useState(demoProfile);
+  const [loading, setLoading] = useState(!isVisualDemo);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState("");
-  const [data, setData] = useState(null);
+  const [data, setData] = useState(demoData);
   const [selectedAdvisor, setSelectedAdvisor] = useState("");
   const [filter, setFilter] = useState("todos");
   const [interventionDraft, setInterventionDraft] = useState(null);
@@ -416,19 +422,21 @@ export default function WorkCenterView({ type = "advisor" }) {
   const [highlightedIntervention, setHighlightedIntervention] = useState(null);
 
   useEffect(() => {
+    if (isVisualDemo) return undefined;
     supabase.auth.getSession().then(({ data: { session: current } }) => setSession(current));
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, current) => setSession(current));
     return () => subscription.unsubscribe();
-  }, []);
+  }, [isVisualDemo]);
 
   useEffect(() => {
-    if (!isPreviewUi && !session) {
+    if (!isVisualDemo && !isPreviewUi && !session) {
       const timer = setTimeout(() => { window.location.href = "/"; }, 300);
       return () => clearTimeout(timer);
     }
-  }, [session]);
+  }, [isVisualDemo, session]);
 
   useEffect(() => {
+    if (isVisualDemo) return;
     if (!session?.user?.id) {
       setProfile(null);
       setLoading(false);
@@ -440,20 +448,22 @@ export default function WorkCenterView({ type = "advisor" }) {
       .eq("id", session.user.id)
       .maybeSingle()
       .then(({ data: perfil }) => setProfile(perfil));
-  }, [session?.user?.id]);
+  }, [isVisualDemo, session?.user?.id]);
 
   const isManagerView = type === "manager";
   const canUseManager = ["admin", "gerente_ventas"].includes(profile?.role_id);
   const canViewManager = canUseManager || profile?.role_id === "consultora_negocios";
   const isUnassignedSelected = selectedAdvisor === "__unassigned";
   const mode = isManagerView ? (selectedAdvisor && !isUnassignedSelected ? "supervise" : "management") : "mine";
-  const canRegisterSupervision = isManagerView && canUseManager && !isUnassignedSelected;
+  const canRegisterSupervision = !isVisualDemo && isManagerView && canUseManager && !isUnassignedSelected;
   const canRunRespondIncremental = isManagerView
-    && canUseManager
+    && !isVisualDemo
+    && profile?.role_id === "admin"
     && data?.capabilities?.respondIncrementalWorkerEnabled === true;
-  const canRunRespondFullReconciliation = isManagerView && profile?.role_id === "admin";
+  const canRunRespondFullReconciliation = false;
 
   const loadData = useCallback(async ({ silent = false, accessToken = session?.access_token } = {}) => {
+    if (isVisualDemo) return;
     if (!accessToken || !profile) return;
     if (isManagerView && !canViewManager) {
       setLoading(false);
@@ -483,28 +493,39 @@ export default function WorkCenterView({ type = "advisor" }) {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [isManagerView, profile, selectedAdvisor, session?.access_token]);
+  }, [isManagerView, isVisualDemo, profile, selectedAdvisor, session?.access_token]);
 
   useEffect(() => {
     if (profile) loadData();
   }, [loadData, profile]);
 
   useEffect(() => {
-    if (!isManagerView || !profile || !session?.access_token) return undefined;
+    if (isVisualDemo || !isManagerView || !profile || !session?.access_token) return undefined;
     return subscribeVisibleRefresh({
       refresh: () => loadData({ silent: true }),
     });
-  }, [isManagerView, loadData, profile, session?.access_token]);
+  }, [isManagerView, isVisualDemo, loadData, profile, session?.access_token]);
 
-  const consolidatedItems = useMemo(() => consolidateWorkItems(data?.workList || []), [data?.workList]);
+  const consolidatedItems = useMemo(() => consolidateWorkItems(data?.workList || [])
+    .map((item) => ({ ...item, attention: classifyCommercialAttention(item) })), [data?.workList]);
   const scopedConsolidatedItems = useMemo(() => (
-    isUnassignedSelected ? consolidatedItems.filter((item) => !item.ownerId) : consolidatedItems
-  ), [consolidatedItems, isUnassignedSelected]);
+    isUnassignedSelected ? consolidatedItems.filter((item) => !item.ownerId)
+      : isVisualDemo && selectedAdvisor ? consolidatedItems.filter((item) => item.ownerId === selectedAdvisor)
+        : consolidatedItems
+  ), [consolidatedItems, isUnassignedSelected, isVisualDemo, selectedAdvisor]);
   const visibleItems = useMemo(() => filterItems(scopedConsolidatedItems, filter), [scopedConsolidatedItems, filter]);
   const prioritySummaries = useMemo(() => priorityGroups(scopedConsolidatedItems), [scopedConsolidatedItems]);
+  const attentionCounts = useMemo(() => ({
+    gerencia: scopedConsolidatedItems.filter((item) => item.attention?.kind === "gerencia").length,
+    impulso: scopedConsolidatedItems.filter((item) => item.attention?.kind === "impulso").length,
+    asesor: scopedConsolidatedItems.filter((item) => item.attention?.kind === "asesor").length,
+  }), [scopedConsolidatedItems]);
+  const currentInterventions = (data?.interventions || []).filter((item) => item.signalState?.state !== "resolved" && ACTIVE_INTERVENTION_STATUSES.has(item.status));
+  const resolvedInterventions = (data?.interventions || []).filter((item) => item.signalState?.state === "resolved" || !ACTIVE_INTERVENTION_STATUSES.has(item.status));
   const title = isManagerView ? "Mi Gerencia" : "Mi Trabajo";
-  const targetName = data?.target?.full_name || data?.target?.email || "";
   const advisorById = useMemo(() => new Map((data?.advisorRows || []).map((advisor) => [advisor.id, advisor])), [data?.advisorRows]);
+  const targetName = (isVisualDemo && selectedAdvisor ? advisorById.get(selectedAdvisor)?.name : null)
+    || data?.target?.full_name || data?.target?.email || "";
   const selectedWorkItemId = rowInterventionDraft?.item?.id || citaDetail?.id || null;
 
   const openIntervention = (payload) => {
@@ -755,15 +776,19 @@ export default function WorkCenterView({ type = "advisor" }) {
 
   const summary = data?.summary || {};
   const management = data?.managementSummary || {};
+  const metric = (value, format = (number) => number) => isVisualDemo ? "No conectado" : value == null ? "Sin dato vigente" : format(value);
 
   return (
     <Layout view={isManagerView ? "mi_gerencia" : "mi_trabajo"} profile={profile} onLogout={() => supabase.auth.signOut()}>
-      <Head><title>{title} · InmoAdmin</title></Head>
-      <main style={{ padding: "26px 28px 44px", width: "100%" }}>
+      <Head><title>{`${title} · InmoAdmin`}</title></Head>
+      <main style={{ padding: "26px clamp(12px, 3vw, 28px) 44px", width: "100%", minWidth: 0, boxSizing: "border-box" }}>
         <div style={{ maxWidth: 1280, margin: "0 auto" }}>
           <header style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, flexWrap: "wrap", marginBottom: 18 }}>
             <div>
-              {isPreviewUi && <Badge variant="alta">ENTORNO DEV / PREVIEW</Badge>}
+              <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                {isPreviewUi && <Badge variant="alta">ENTORNO DEV / PREVIEW</Badge>}
+                {isVisualDemo && <Badge variant="alta">DATOS SINTÉTICOS · SIN CONEXIÓN EN VIVO</Badge>}
+              </div>
               <h1 style={{ margin: "12px 0 6px", color: "#111827", fontSize: 32, fontWeight: 950 }}>{title}</h1>
               <p style={{ margin: 0, color: "#6b7280", fontSize: 14, maxWidth: 760 }}>
                 {isManagerView
@@ -774,16 +799,20 @@ export default function WorkCenterView({ type = "advisor" }) {
               {isUnassignedSelected && <p style={{ margin: "10px 0 0", color: brand.red, fontWeight: 900 }}>Revisión gerencial — contactos sin asignar</p>}
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {isManagerView && <a href="/ejecutivo/gerencia-ventas" style={ghostLinkStyle}>Ver análisis completo</a>}
+              {isManagerView && !isVisualDemo && <a href="/ejecutivo/gerencia-ventas" style={ghostLinkStyle}>Ver análisis completo</a>}
               {canRunRespondIncremental && <button onClick={runRespondIncrementalSync} disabled={syncing} style={buttonStyle}>{syncing ? "Actualizando..." : "Actualizar conversaciones"}</button>}
               {canRunRespondFullReconciliation && <button onClick={runRespondFullSync} disabled={syncing} style={secondaryButtonStyle}>{syncing ? "Procesando..." : "Reconciliar todo Respond.io"}</button>}
-              <button onClick={() => loadData()} style={secondaryButtonStyle}>Actualizar indicadores</button>
+              {!isVisualDemo && <button onClick={() => loadData()} style={secondaryButtonStyle}>Actualizar indicadores</button>}
             </div>
             <div style={{ flexBasis: "100%", color: "#6b7280", fontSize: 12, textAlign: "right" }}>
-              Actualizado: {fmtDateTimeShort(lastUpdatedAt)} · Última sincronización Respond.io: {fmtDateTimeShort(lastSyncedAt)}
+              {isVisualDemo ? "Escenarios ficticios para revisión visual · Sin sincronización Respond.io" : `Actualizado: ${fmtDateTimeShort(lastUpdatedAt)} · Última sincronización Respond.io: ${fmtDateTimeShort(lastSyncedAt)}`}
             </div>
           </header>
-          <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt}/>
+          {isVisualDemo ? (
+            <Panel style={{ marginBottom: 16, borderColor: "#fde68a", background: "#fffbeb" }}>
+              <strong>Demostración aislada y de solo lectura.</strong> Los nombres, conversaciones, horarios y resultados son ficticios; no representan prospectos actuales ni desempeño de asesores.
+            </Panel>
+          ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime}/>}
 
           {error && <Panel style={{ borderColor: "#fecaca", color: "#991b1b", marginBottom: 16 }}>{error}</Panel>}
           {syncNotice && <Panel style={{ borderColor: "#fde68a", background: "#fffbeb", color: "#92400e", marginBottom: 16 }}>{syncNotice}</Panel>}
@@ -791,20 +820,61 @@ export default function WorkCenterView({ type = "advisor" }) {
           {loading && <Panel style={{ marginBottom: 16 }}>Actualizando datos...</Panel>}
           <EmptyModuleNotice data={data} />
 
+          <Panel style={{ marginBottom: 16 }}>
+            <h2 style={{ ...h2, fontSize: 21 }}>Prioridades comerciales accionables</h2>
+            <p style={muted}>Un riesgo comercial no implica incumplimiento. La revisión gerencial requiere evidencia adicional; los demás casos permanecen con el asesor.</p>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 210px), 1fr))", gap: 10, marginTop: 14 }}>
+              {[
+                ["gerencia", "Revisión gerencial", "Acción formal vencida y riesgo documentado"],
+                ["impulso", "Impulso comercial", "Oportunidad que necesita siguiente paso"],
+                ["asesor", "Seguimiento del asesor", "Atención ordinaria o evidencia por verificar"],
+              ].map(([key, label, description]) => (
+                <button key={key} onClick={() => setFilter(key)} style={{ ...secondaryButtonStyle, textAlign: "left", whiteSpace: "normal", padding: 12, minWidth: 0, borderColor: filter === key ? brand.red : "#e5e7eb" }}>
+                  <strong style={{ display: "block", fontSize: 20, color: "#111827" }}>{attentionCounts[key]}</strong>
+                  <strong style={{ display: "block" }}>{label}</strong>
+                  <span style={{ display: "block", fontSize: 11, lineHeight: 1.4, marginTop: 4, color: "#6b7280" }}>{description}</span>
+                </button>
+              ))}
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "14px 0" }}>
+              {filters.map(([key, label]) => (
+                <button key={key} onClick={() => setFilter(key)} style={filter === key ? buttonStyle : secondaryButtonStyle}>{label}</button>
+              ))}
+            </div>
+            <WorkTable items={visibleItems} demo={isVisualDemo} canAudit={canRegisterSupervision} onAudit={openRowIntervention} onViewCita={(item) => {
+              setRowInterventionMessage(null);
+              setCitaDetail(item);
+            }} interventions={currentInterventions} selectedItemId={selectedWorkItemId} onFollowUp={openInterventionFollowUp} />
+          </Panel>
+
+          {isManagerView && !selectedAdvisor && (
+            <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))", gap: 16, marginBottom: 16 }}>
+              <PeoplePriorities priorities={data?.peoplePriorities || []} onSupervise={setSelectedAdvisor} onIntervene={openIntervention} onFollowUp={openInterventionFollowUp} readOnly={isVisualDemo} />
+              <OperationsAttention items={data?.operationsAttention || []} onSupervise={setSelectedAdvisor} />
+            </section>
+          )}
+
+          {isManagerView && !selectedAdvisor && (
+            <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))", gap: 16, marginBottom: 16 }}>
+              <InterventionsTable items={currentInterventions} onStatusChange={updateInterventionStatus} highlightedId={highlightedIntervention} readOnly={isVisualDemo} title="Intervenciones vigentes" emptyText="No hay intervenciones gerenciales abiertas." />
+              <InterventionsTable items={resolvedInterventions} onStatusChange={updateInterventionStatus} highlightedId={highlightedIntervention} readOnly={isVisualDemo} title="Señales resueltas · historial" emptyText="No hay señales resueltas en este periodo." />
+            </section>
+          )}
+
           {isManagerView && (
             <section style={{ marginBottom: 16 }}>
-              <h2 style={{ ...h2, marginBottom: 10 }}>Indicadores gerenciales</h2>
+              <h2 style={{ ...h2, marginBottom: 10 }}>Indicadores generales · contexto</h2>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
-                <Card label="Meta del equipo" value={fmtMoney(management.metaEquipo)} sub="Comisión nueva mensual objetivo." />
+                <Card label="Meta del equipo" value={metric(management.metaEquipo, fmtMoney)} sub="Comisión nueva mensual objetivo." />
                 <Card
                   label="Cerrado nuevo"
-                  value={management.closureCoverage?.structuredNew || management.closureCoverage?.textMatchedAdvisor ? fmtMoney(management.cerradoNuevo) : "Sin datos estructurados"}
+                  value={metric(management.cerradoNuevo, fmtMoney)}
                   sub={management.closureCoverage?.pendingClassification ? `${management.closureCoverage.pendingClassification} cierre(s) del periodo atribuido(s) por vendedor textual pendiente(s) de estructurar.` : "Comisión nueva cerrada con asesor estructurado."}
                   strong={!!(management.closureCoverage?.structuredNew || management.closureCoverage?.textMatchedAdvisor)}
                 />
-                <Card label="Pipeline comisión estimada" value={fmtMoney(management.pipeline)} sub="Comisión estimada en oportunidades abiertas." />
-                <Card label="Citas efectivas acumuladas" value={`${management.citasEquipo || 0} de ${management.citasRequeridasAcumuladas || 0}`} sub="Realizadas vs requeridas acumuladas." />
-                <Card label="Clientes esperando respuesta (sin dato actual)" value="—" />
+                <Card label="Pipeline comisión estimada" value={metric(management.pipeline, fmtMoney)} sub="Comisión estimada en oportunidades abiertas." />
+                <Card label="Citas efectivas acumuladas" value={isVisualDemo || management.citasEquipo == null || management.citasRequeridasAcumuladas == null ? "Sin dato vigente" : `${management.citasEquipo} de ${management.citasRequeridasAcumuladas}`} sub="Realizadas vs requeridas acumuladas." />
+                <Card label="Clientes esperando respuesta" value={metric(management.clientesEsperandoRespuesta)} sub="Sin cobertura vigente no equivale a cero actividad." />
               </div>
             </section>
           )}
@@ -813,11 +883,11 @@ export default function WorkCenterView({ type = "advisor" }) {
             <section style={{ marginBottom: 16 }}>
               <h2 style={{ ...h2, marginBottom: 10 }}>Indicadores operativos</h2>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
-                <Card label="Citas de hoy" value={`${management.citasHoy || 0} de ${management.citasRequeridasHoy || 0}`} sub="Agendadas vs requeridas hoy." />
-                <Card label="Conversaciones abiertas (sin dato actual)" value="—" />
-                <Card label="Seguimientos vencidos" value={management.seguimientosVencidos || 0} strong={management.seguimientosVencidos > 0} />
-                <Card label="Oportunidades en riesgo" value={management.oportunidadesEnRiesgo || 0} strong={management.oportunidadesEnRiesgo > 0} />
-                <Card label="Intervenciones" value={`${management.intervencionesPorRegistrar || 0} por registrar`} sub={`${management.intervencionesActivas || 0} activas/en seguimiento.`} />
+                <Card label="Citas de hoy" value={isVisualDemo || management.citasHoy == null || management.citasRequeridasHoy == null ? "Sin dato vigente" : `${management.citasHoy} de ${management.citasRequeridasHoy}`} sub="Agendadas vs requeridas hoy." />
+                <Card label="Conversaciones abiertas" value={metric(management.conversacionesAbiertas)} sub="Sin cobertura vigente no equivale a cero actividad." />
+                <Card label="Seguimientos vencidos" value={metric(management.seguimientosVencidos)} strong={!isVisualDemo && management.seguimientosVencidos > 0} />
+                <Card label="Oportunidades en riesgo" value={metric(management.oportunidadesEnRiesgo)} strong={!isVisualDemo && management.oportunidadesEnRiesgo > 0} />
+                <Card label="Intervenciones" value={metric(management.intervencionesPorRegistrar, (value) => `${value} por registrar`)} sub={isVisualDemo ? "Muestra ficticia; sin conexión operativa." : `${management.intervencionesActivas ?? "Sin dato"} activas/en seguimiento.`} />
               </div>
             </section>
           )}
@@ -825,8 +895,8 @@ export default function WorkCenterView({ type = "advisor" }) {
           {!isManagerView && <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12, marginBottom: 16 }}>
             <Card label="Citas de hoy" value={summary.todayCitas || 0} />
             <Card label="Citas efectivas acumuladas" value={summary.effectiveCitas || 0} />
-            <Card label="Conversaciones abiertas (sin dato actual)" value="—" />
-            <Card label="Esperando respuesta (sin dato actual)" value="—" />
+            <Card label="Conversaciones abiertas" value={metric(summary.openConversations)} sub="Sin cobertura vigente no equivale a cero actividad." />
+            <Card label="Esperando respuesta" value={metric(summary.waitingResponses)} sub="Sin cobertura vigente no equivale a cero actividad." />
             <Card label="Seguimientos vencidos" value={summary.overdueActions || 0} strong={summary.overdueActions > 0} />
             <Card label="Pipeline comisión estimada" value={fmtMoney(summary.pipeline)} />
           </section>}
@@ -845,55 +915,18 @@ export default function WorkCenterView({ type = "advisor" }) {
                   ))}
                 </select>
               </div>
-              {!selectedAdvisor && <AdvisorTable advisors={data?.advisorRows || []} onPick={setSelectedAdvisor} />}
+              {!selectedAdvisor && <AdvisorTable advisors={data?.advisorRows || []} onPick={setSelectedAdvisor} demo={isVisualDemo} />}
             </Panel>
           )}
 
-          {isManagerView && !selectedAdvisor && (
-            <section style={{ marginBottom: 16 }}>
-              <PeoplePriorities priorities={data?.peoplePriorities || []} onSupervise={setSelectedAdvisor} onIntervene={openIntervention} onFollowUp={openInterventionFollowUp} />
-            </section>
-          )}
-
-          {isManagerView && !selectedAdvisor && (
-            <section style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(320px, .9fr)", gap: 16, marginBottom: 16 }}>
-              <OperationsAttention items={data?.operationsAttention || []} onSupervise={setSelectedAdvisor} />
-              <InterventionsTable items={data?.interventions || []} onStatusChange={updateInterventionStatus} highlightedId={highlightedIntervention} />
-            </section>
-          )}
-
-          <section style={{ display: "grid", gap: 16 }}>
-            <Panel>
-              <h2 style={h2}>{isManagerView && !selectedAdvisor ? "Prioridades generales" : "Prioridades de hoy"}</h2>
-              <p style={muted}>Agregados operativos del día como soporte a las prioridades por asesor.</p>
-              <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
-                {prioritySummaries.map((group) => (
-                  <PriorityGroup key={group.key} group={group} onView={() => setFilter(group.filter)} />
-                ))}
-                {prioritySummaries.length === 0 && <p style={muted}>Sin prioridades críticas con los datos actuales.</p>}
-              </div>
-            </Panel>
-
-            <Panel>
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-                <div>
-                  <h2 style={h2}>Lista de trabajo</h2>
-                  <p style={muted}>Cliente, propiedad, etapa, actividad, siguiente acción y riesgo.</p>
-                </div>
-              </div>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "12px 0" }}>
-                {filters.map(([key, label]) => (
-                  <button key={key} onClick={() => setFilter(key)} style={filter === key ? buttonStyle : secondaryButtonStyle}>{label}</button>
-                ))}
-              </div>
-              <WorkTable items={visibleItems} canAudit={canRegisterSupervision} onAudit={async (item) => {
-                openRowIntervention(item);
-              }} onViewCita={(item) => {
-                setRowInterventionMessage(null);
-                setCitaDetail(item);
-              }} interventions={data?.interventions || []} selectedItemId={selectedWorkItemId} onFollowUp={openInterventionFollowUp} />
-            </Panel>
-          </section>
+          <Panel style={{ marginBottom: 16 }}>
+            <h2 style={h2}>Desglose de señales</h2>
+            <p style={muted}>Filtros operativos complementarios; no son por sí solos motivos de intervención.</p>
+            <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
+              {prioritySummaries.map((group) => <PriorityGroup key={group.key} group={group} onView={() => setFilter(group.filter)} />)}
+              {prioritySummaries.length === 0 && <p style={muted}>Sin señales adicionales en esta vista.</p>}
+            </div>
+          </Panel>
         </div>
       </main>
       {interventionDraft && (
@@ -942,42 +975,34 @@ function PriorityGroup({ group, onView }) {
   );
 }
 
-function AdvisorTable({ advisors, onPick }) {
+function AdvisorTable({ advisors, onPick, demo = false }) {
   return (
-    <div style={{ overflowX: "auto", marginTop: 14 }}>
-      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-        <thead>
-          <tr>
-            {["Asesor", "Citas KPI", "%", "Esperando", "Vencidos", "Riesgo", "Pipeline", "Capacidad", ""].map((h) => <th key={h} style={th}>{h}</th>)}
-          </tr>
-        </thead>
-        <tbody>
-          {advisors.map((row) => (
-            <tr key={row.id}>
-              <td style={td}><strong>{row.name}</strong><div style={muted}>{row.email}</div></td>
-              <td style={td}><strong>{row.citasEffective || 0}/{row.citasRequired || 0}</strong></td>
-              <td style={td}>{row.kpiCitasPct === null || row.kpiCitasPct === undefined ? <span style={{ color: "#6b7280", fontWeight: 900 }}>No evaluable</span> : <Badge variant={kpiTone(row.kpiCitasPct)}>{fmtPct(row.kpiCitasPct)}</Badge>}</td>
-              <td style={td}>{row.summary.waitingResponses ?? "—"}</td>
-              <td style={td}>{row.summary.overdueActions}</td>
-              <td style={td}>{row.summary.riskOpportunities}</td>
-              <td style={td}>{fmtMoney(row.summary.pipeline)}</td>
-              <td style={td}><Badge variant={row.capacityWeight > 0 ? "bajo" : "alta"}>{labelize(row.availability)}</Badge></td>
-              <td style={td}><button onClick={() => onPick(row.isUnassigned ? "__unassigned" : row.id)} style={secondaryButtonStyle}>Ver</button></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 270px), 1fr))", gap: 10, marginTop: 14 }}>
+      {advisors.map((row) => (
+        <div key={row.id} style={{ border: "1px solid #e5e7eb", borderRadius: 12, padding: 12, minWidth: 0, overflowWrap: "anywhere" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}><div><strong>{row.name}</strong><div style={muted}>{row.email}</div></div><Badge variant={row.capacityWeight > 0 ? "bajo" : "alta"}>{labelize(row.availability)}</Badge></div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10, marginTop: 12 }}>
+            <WorkDetail label="Citas KPI" value={demo ? "No conectado" : row.citasEffective == null || row.citasRequired == null ? "Sin dato vigente" : `${row.citasEffective}/${row.citasRequired}`} />
+            <WorkDetail label="Cumplimiento" value={demo ? "No conectado" : row.kpiCitasPct == null ? "No evaluable" : fmtPct(row.kpiCitasPct)} />
+            <WorkDetail label="Esperando" value={demo ? "No conectado" : row.summary.waitingResponses ?? "Sin dato vigente"} />
+            <WorkDetail label="Vencidos" value={demo ? "No conectado" : row.summary.overdueActions ?? "Sin dato vigente"} />
+            <WorkDetail label="Riesgo" value={demo ? "No conectado" : row.summary.riskOpportunities ?? "Sin dato vigente"} />
+            <WorkDetail label="Pipeline" value={demo ? "No conectado" : row.summary.pipeline == null ? "Sin dato vigente" : fmtMoney(row.summary.pipeline)} />
+          </div>
+          <button onClick={() => onPick(row.isUnassigned ? "__unassigned" : row.id)} style={{ ...secondaryButtonStyle, marginTop: 12 }}>Ver cartera</button>
+        </div>
+      ))}
     </div>
   );
 }
 
-function PeoplePriorities({ priorities, onSupervise, onIntervene, onFollowUp }) {
+function PeoplePriorities({ priorities, onSupervise, onIntervene, onFollowUp, readOnly = false }) {
   return (
     <Panel>
       <h2 style={h2}>Quién requiere mi atención</h2>
-      <p style={muted}>Acciones recomendadas según los indicadores actuales.</p>
+      <p style={muted}>Solo casos con evidencia para revisión de Guillermo. Otros pendientes siguen en la lista comercial.</p>
       <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
-        {priorities.length === 0 && <p style={muted}>Sin asesores que requieran intervención con los datos actuales.</p>}
+        {priorities.length === 0 && <p style={muted}>No hay evidencia suficiente para una intervención gerencial en la cobertura disponible; esto no significa cero actividad.</p>}
         {priorities.map((item) => (
           <div key={item.advisorId} style={{ border: `1px solid ${tone[item.variant]?.border || "#e5e7eb"}`, background: tone[item.variant]?.bg || "#fff", borderRadius: 12, padding: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "flex-start", flexWrap: "wrap" }}>
@@ -988,11 +1013,11 @@ function PeoplePriorities({ priorities, onSupervise, onIntervene, onFollowUp }) 
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <button onClick={() => onSupervise(item.advisorId)} style={secondaryButtonStyle}>Supervisar</button>
-                {item.activeIntervention?.id ? (
+                {!readOnly && (item.activeIntervention?.id ? (
                   <button onClick={() => onFollowUp(item.activeIntervention.id)} style={buttonStyle}>Ver seguimiento</button>
                 ) : (
                   <button onClick={() => onIntervene(item)} style={buttonStyle}>Registrar intervención</button>
-                )}
+                ))}
               </div>
             </div>
           </div>
@@ -1006,14 +1031,16 @@ function OperationsAttention({ items, onSupervise }) {
   return (
     <Panel>
       <h2 style={h2}>Operaciones que requieren atención</h2>
-      <p style={muted}>Solo señales confiables de oportunidades: riesgo, acción vencida o falta de actividad.</p>
+      <p style={muted}>Oportunidades con evidencia comercial; un riesgo no demuestra incumplimiento del asesor.</p>
       <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
-        {items.length === 0 && <p style={muted}>Sin operaciones atoradas detectables en Fase 2A.</p>}
+        {items.length === 0 && <p style={muted}>No hay operaciones calificadas para esta sección en la cobertura disponible. Los pendientes de conversación permanecen en la lista de trabajo.</p>}
         {items.map((item) => (
           <div key={item.id} style={{ border: "1px solid #e5e7eb", borderRadius: 12, padding: 12 }}>
-            <strong style={{ color: "#111827" }}>{item.client}</strong>
+            <div style={{ display: "flex", gap: 8, justifyContent: "space-between", flexWrap: "wrap" }}><strong style={{ color: "#111827" }}>{item.client}</strong><Badge variant={item.attention?.kind === "gerencia" ? "alta" : "normal"}>{item.attention?.label || "Impulso comercial"}</Badge></div>
             <p style={muted}>{item.property || item.stage} · {item.advisorName}</p>
+            {item.commercialService && <p style={muted}>Servicio: {labelize(item.commercialService)}</p>}
             <p style={{ margin: "8px 0", color: "#374151", fontSize: 13 }}>{item.reason}</p>
+            {item.nextAction && <p style={{ margin: "8px 0", color: "#374151", fontSize: 13 }}>Siguiente acción: <strong>{item.nextAction}</strong></p>}
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
               <button onClick={() => onSupervise(item.advisorId)} style={secondaryButtonStyle}>Supervisar</button>
               {item.respondDeepLink && <a href={item.respondDeepLink} target="_blank" rel="noreferrer" style={{ ...secondaryButtonStyle, textDecoration: "none" }}>Abrir conversación</a>}
@@ -1026,7 +1053,7 @@ function OperationsAttention({ items, onSupervise }) {
   );
 }
 
-function InterventionsTable({ items, onStatusChange, highlightedId }) {
+function InterventionsTable({ items, onStatusChange, highlightedId, readOnly = false, title = "Seguimiento de intervenciones", emptyText = "Aún no hay intervenciones registradas." }) {
   const todayKey = new Date().toISOString().slice(0, 10);
   const ordered = (items || []).slice().sort((a, b) => {
     const aDue = a.review_on && a.review_on <= todayKey ? 0 : 1;
@@ -1039,10 +1066,10 @@ function InterventionsTable({ items, onStatusChange, highlightedId }) {
   };
   return (
     <Panel>
-      <h2 style={h2}>Seguimiento de intervenciones</h2>
+      <h2 style={h2}>{title}</h2>
       <p style={muted}>Intervenciones registradas, revisiones próximas y cambios de estado.</p>
       <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
-        {ordered.length === 0 && <p style={muted}>Aún no hay intervenciones registradas.</p>}
+        {ordered.length === 0 && <p style={muted}>{emptyText}</p>}
         {ordered.slice(0, 8).map((item) => {
           const signal = item.signalState ? interventionSignalLabels[item.signalState.state] || interventionSignalLabels.undetermined : null;
           return (
@@ -1063,12 +1090,12 @@ function InterventionsTable({ items, onStatusChange, highlightedId }) {
               )}
               <InterventionComparison item={item} />
               <InterventionTimeline events={item.events || []} />
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10 }}>
+              {!readOnly && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10 }}>
                 <select value={item.status} onChange={(e) => onStatusChange(item.id, e.target.value)} style={{ ...inputStyle, maxWidth: 260 }}>
                   {Object.entries(interventionStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
                 <button onClick={() => reviewIntervention(item)} style={secondaryButtonStyle}>Registrar revisión</button>
-              </div>
+              </div>}
             </div>
           );
         })}
@@ -1314,56 +1341,54 @@ function ChannelSignals({ item }) {
   );
 }
 
-function WorkTable({ items, onAudit, onViewCita, onFollowUp, interventions = [], selectedItemId = null, canAudit = false }) {
+function WorkTable({ items, onAudit, onViewCita, onFollowUp, interventions = [], selectedItemId = null, canAudit = false, demo = false }) {
   return (
-    <div style={{ overflowX: "auto" }}>
-      <table style={{ width: "100%", minWidth: 1080, borderCollapse: "collapse", fontSize: 13 }}>
-        <thead>
-          <tr>
-            {["Cliente", "Asesor", "Etapa", "Última actividad", "Próxima acción", "Riesgo", "Canal / señales", "Acción"].map((h) => <th key={h} style={th}>{h}</th>)}
-          </tr>
-        </thead>
-        <tbody>
-          {items.length === 0 ? (
-            <tr><td style={td} colSpan={8}>Sin elementos para este filtro.</td></tr>
-          ) : items.map((item) => {
+    <div style={{ display: "grid", gap: 12, minWidth: 0 }}>
+      {items.length === 0 ? <p style={muted}>Sin elementos para este filtro en la cobertura disponible.</p> : items.map((item) => {
             const action = actionForItem(item, canAudit);
             const activeIntervention = findActiveInterventionForItem(item, interventions);
             const canInterveneItem = canAudit && item.ownerId;
+            const attention = item.attention || classifyCommercialAttention(item);
             return (
-              <tr key={item.id} style={selectedItemId === item.id ? { background: "#fff7f7", outline: `2px solid ${brand.red}` } : undefined}>
-                <td style={td}><strong>{cleanContactName(item.client)}</strong><div style={muted}>{item.property || ""}</div></td>
-                <td style={td}>{item.ownerId ? (item.ownerName || "Sin asignar") : "Sin asignar"}</td>
-                <td style={td}>{labelize(item.stage)}</td>
-                <td style={td}>{formatDateTime(item.dueAt)}</td>
-                <td style={td}>{displayAction(item.nextAction, item)}</td>
-                <td style={td}><Badge variant={item.risk === "critico" ? "critica" : item.risk === "alto" ? "alta" : "normal"}>{labelize(item.risk || "normal")}</Badge></td>
-                <td style={td}><ChannelSignals item={item} /></td>
-                <td style={td}>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <article key={item.id} style={{ border: `1px solid ${selectedItemId === item.id ? brand.red : "#e5e7eb"}`, borderRadius: 12, padding: 14, minWidth: 0, overflowWrap: "anywhere" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  <div><strong>{cleanContactName(item.client)}</strong><p style={muted}>{item.property || "Propiedad no especificada"}{item.commercialService ? ` · ${labelize(item.commercialService)}` : ""}</p></div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}><Badge variant={attention.kind === "gerencia" ? "alta" : "normal"}>{attention.label}</Badge><Badge variant={item.risk === "critico" ? "critica" : item.risk === "alto" ? "alta" : "normal"}>Riesgo {labelize(item.risk || "normal")}</Badge></div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 12, marginTop: 12, minWidth: 0 }}>
+                  <WorkDetail label="Asesor" value={item.ownerId ? item.ownerName : "Sin asignar · solo Dirección"} />
+                  <WorkDetail label="Situación" value={`${labelize(item.stage)}${item.recoveryStatus ? ` · ${labelize(item.recoveryStatus)}` : ""}`} />
+                  <WorkDetail label="Evidencia" value={item.reason} />
+                  <WorkDetail label="Siguiente acción" value={displayAction(item.nextAction, item)} />
+                  <WorkDetail label="Intervención" value={attention.explanation} />
+                  <WorkDetail label="Fecha de referencia" value={formatDateTime(item.dueAt)} />
+                </div>
+                <div style={{ marginTop: 12 }}><ChannelSignals item={item} /></div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 12 }}>
                     {item.respondDeepLink && <a href={item.respondDeepLink} target="_blank" rel="noreferrer" style={{ ...secondaryButtonStyle, display: "inline-block", textDecoration: "none" }}>Abrir conversación</a>}
                     {item.respondContactId && !item.respondDeepLink && <span style={{ color: "#6b7280", fontSize: 12, fontWeight: 900 }}>Sin enlace Respond.io configurado</span>}
-                    {!item.citaId && item.opportunityId && item.clientId && item.respondContactId && (
+                    {!demo && !item.citaId && item.opportunityId && item.clientId && item.respondContactId && (
                       <a href={`/clientes/${encodeURIComponent(item.clientId)}?citaOrigen=${encodeURIComponent(item.opportunityId)}`}
                         style={{ ...secondaryButtonStyle, textDecoration: "none" }}>Agendar cita</a>
                     )}
-                    {action?.kind === "cita" && <button onClick={() => onViewCita(item)} style={secondaryButtonStyle}>{action.label}</button>}
+                    {!demo && action?.kind === "cita" && <button onClick={() => onViewCita(item)} style={secondaryButtonStyle}>{action.label}</button>}
                     {action?.kind === "info" && <span title={action.title} style={{ color: "#6b7280", fontSize: 12, fontWeight: 900 }}>{action.label}</span>}
-                    {activeIntervention?.id ? (
+                    {!demo && activeIntervention?.id ? (
                       <button onClick={() => onFollowUp(activeIntervention.id)} style={secondaryButtonStyle}>Ver seguimiento</button>
-                    ) : canInterveneItem ? (
+                    ) : !demo && canInterveneItem ? (
                       <button onClick={() => onAudit(item)} style={secondaryButtonStyle}>Intervenir</button>
                     ) : null}
                     {action?.kind === "pending" && !activeIntervention?.id && !canInterveneItem && <span style={{ color: "#6b7280", fontSize: 12, fontWeight: 900 }}>Actualización pendiente</span>}
-                  </div>
-                </td>
-              </tr>
+                </div>
+              </article>
             );
           })}
-        </tbody>
-      </table>
     </div>
   );
+}
+
+function WorkDetail({ label, value }) {
+  return <div style={{ minWidth: 0, overflowWrap: "anywhere" }}><span style={{ color: "#6b7280", fontSize: 11, fontWeight: 800 }}>{label}</span><div style={{ color: "#374151", fontSize: 13, lineHeight: 1.45 }}>{value || "No especificado"}</div></div>;
 }
 
 const th = { textAlign: "left", padding: "10px 8px", borderBottom: "1px solid #e5e7eb", color: "#6b7280", fontSize: 11, textTransform: "uppercase", letterSpacing: 0.4 };
