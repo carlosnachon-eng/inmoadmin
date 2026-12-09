@@ -453,7 +453,11 @@ export default function Liquidaciones() {
       .eq("tipo", "automatica")
       .eq("status", "pendiente");
 
-    const comisionesPendientes = data || [];
+    // No registrar como cobrada una administración exenta en este corte.
+    const comisionesPendientes = (data || []).filter(row => {
+      const contract = contratosProp.find(c => String(c.id) === String(row.contract_id));
+      return contract && administrationCommissionForPeriod(contract, propertyExpenses, periodo) > 0;
+    });
     const totalComision = comisionesPendientes.reduce((a, c) => a + (c.monto || 0), 0);
     return { periodo, contratosProp, comisionesPendientes, totalComision };
   };
@@ -890,6 +894,7 @@ export default function Liquidaciones() {
     const saldoAnterior = liquidation.priorBalance;
     const deudaPropietario = liquidation.ownerDebt;
     const comisionExentaRenovacion = liquidation.totalCommissionWaivedByRenewal;
+    const comisionExentaPrimeraRenta = liquidation.totalCommissionWaivedByFirstRent || 0;
     const ingresoExtraordinario = liquidation.extraordinaryIncome || 0;
     const devolucionesAjustes = liquidation.extraordinaryOutflows || 0;
     const comisionExtraordinaria = liquidation.extraordinaryCommission || 0;
@@ -1153,6 +1158,7 @@ export default function Liquidaciones() {
     const ajustesPendientesAnteriores = liquidation.pendingAdjustmentBalance || 0;
     const deudaPropietario = liquidation.ownerDebt;
     const comisionExentaRenovacion = liquidation.totalCommissionWaivedByRenewal;
+    const comisionExentaPrimeraRenta = liquidation.totalCommissionWaivedByFirstRent || 0;
     const ingresoExtraordinario = liquidation.extraordinaryIncome || 0;
     const devolucionesAjustes = liquidation.extraordinaryOutflows || 0;
     const comisionExtraordinaria = liquidation.extraordinaryCommission || 0;
@@ -1209,7 +1215,7 @@ export default function Liquidaciones() {
       const mesMes2 = fechaCorte.toLocaleDateString("es-MX", { month: "long" }).toLowerCase();
       return desc.includes(mesMes2) && desc.includes(String(anioCorte)) && l.status === "pagado";
     });
-    const extraLines = (costoMantPropTotal > 0 ? 1 : 0) + (anticipoMantProp > 0 ? 2 : 0) + (saldoPendienteAnteriores > 0 ? 1 : 0) + (saldoPendienteMesActual > 0 ? 1 : 0) + (gastosOpProp > 0 ? 1 : 0) + (totalAdelanto > 0 && !yaLiquidadoPre ? 1 : 0) + (rentaDirecta > 0 ? 1 : 0) + (totalComYaCobrada > 0 ? 1 : 0) + (totalComProp > 0 ? 1 : 0) + (saldoAnteriorProp !== 0 ? 1 : 0) + (ajustesPendientesAnteriores > 0 ? 1 : 0) + (comisionExentaRenovacion > 0 ? 1 : 0) + (ingresoExtraordinario > 0 ? 1 : 0) + (devolucionesAjustes > 0 ? 1 : 0) + (comisionExtraordinaria > 0 ? 1 : 0);
+    const extraLines = (costoMantPropTotal > 0 ? 1 : 0) + (anticipoMantProp > 0 ? 2 : 0) + (saldoPendienteAnteriores > 0 ? 1 : 0) + (saldoPendienteMesActual > 0 ? 1 : 0) + (gastosOpProp > 0 ? 1 : 0) + (totalAdelanto > 0 && !yaLiquidadoPre ? 1 : 0) + (rentaDirecta > 0 ? 1 : 0) + (totalComYaCobrada > 0 ? 1 : 0) + (totalComProp > 0 ? 1 : 0) + (saldoAnteriorProp !== 0 ? 1 : 0) + (ajustesPendientesAnteriores > 0 ? 1 : 0) + (comisionExentaRenovacion > 0 ? 1 : 0) + (comisionExentaPrimeraRenta > 0 ? 1 : 0) + (ingresoExtraordinario > 0 ? 1 : 0) + (devolucionesAjustes > 0 ? 1 : 0) + (comisionExtraordinaria > 0 ? 1 : 0);
     const boxH = 28 + extraLines * 7;
 
     doc.setFillColor(185, 28, 60); doc.rect(14, y, 182, 7, "F");
@@ -1275,6 +1281,13 @@ export default function Liquidaciones() {
       doc.text("Administración exenta por renovación:", 18, lineY);
       doc.setFont("helvetica", "bold"); doc.setTextColor(6, 95, 70);
       doc.text(fmt(comisionExentaRenovacion), 105, lineY);
+      lineY += 7;
+      doc.setFont("helvetica", "normal"); doc.setTextColor(74, 74, 74);
+    }
+    if (comisionExentaPrimeraRenta > 0) {
+      doc.text("Administración exenta por primer mes:", 18, lineY);
+      doc.setFont("helvetica", "bold"); doc.setTextColor(6, 95, 70);
+      doc.text(fmt(comisionExentaPrimeraRenta), 105, lineY);
       lineY += 7;
       doc.setFont("helvetica", "normal"); doc.setTextColor(74, 74, 74);
     }

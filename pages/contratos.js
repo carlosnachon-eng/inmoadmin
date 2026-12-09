@@ -5,6 +5,7 @@ import { PageHeader, brand } from "../components/Layout";
 import { usePermiso, SinAcceso } from "../lib/permisos";
 import { contextualRecordStyle, useContextualRecord } from "../lib/useContextualRecord";
 import { propertyIsCurrentlyAdministered } from "../lib/administrationService";
+import { firstNewPlacementRentPeriod } from "../lib/operaciones/ownerLiquidation";
 
 const fmt = (n) => new Intl.NumberFormat("es-MX", {
   style: "currency", currency: "MXN", minimumFractionDigits: 0
@@ -307,10 +308,25 @@ export default function Contratos() {
       setSaving(false);
       showToast("Contrato y cobranza actualizados");
     } else {
+      const property = properties.find(p => p.name === data.property_name);
+      const administraEmporio = propertyIsCurrentlyAdministered(property);
+      // En una NUEVA colocación (inquilino diferente), el primer cobro no
+      // genera administración adicional. Las renovaciones conservan su regla.
+      // Anotar el periodo exacto: iniciar contrato a fin de mes puede hacer
+      // que el primer vencimiento corresponda al mes siguiente.
+      const primerVencimiento = administraEmporio
+        ? generarPagos({ ...data, id: "previsualizacion" })[0]?.due_date
+        : null;
+      const primerPeriodoExento = administraEmporio
+        ? firstNewPlacementRentPeriod(data, contracts, primerVencimiento)
+        : null;
+      if (primerPeriodoExento && !String(data.notes || "").includes("ADMIN_COBRAR_PRIMER_MES")
+          && !String(data.notes || "").includes("ADMIN_EXENTA_PRIMER_MES:")) {
+        data.notes = [data.notes, `ADMIN_EXENTA_PRIMER_MES:${primerPeriodoExento} | Primera renta de nueva colocación: sin administración adicional`]
+          .filter(Boolean).join(" | ");
+      }
       const { data: newContract, error } = await supabase.from("contracts").insert([{ ...data, status: "activo" }]).select().single();
       if (error) { setSaving(false); showToast("Error: " + error.message, false); return; }
-      const property = properties.find(p => p.name === newContract.property_name);
-      const administraEmporio = propertyIsCurrentlyAdministered(property);
       const pagos = administraEmporio ? generarPagos(newContract) : [];
       if (pagos.length) {
         const { error: ep } = await supabase.from("payments").insert(pagos);
