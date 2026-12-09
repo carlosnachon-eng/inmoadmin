@@ -229,6 +229,7 @@ globalThis.__respondReceiverTestDeps = {
   isValidRespondWebhookSignature,
   readRespondWebhookBody,
   resolveRespondWebhookSigningKeys,
+  recoveryPilotContactIds() { throw new Error("pilot_not_expected_in_legacy_receiver_test"); },
   async captureRespondAdminShadowIsolated() { return { status: "skipped", reason: "test" }; },
   async captureRespondMediaReferenceIsolated() { return { status: "skipped", reason: "test" }; },
   async routeRespondMessageIsolated() { return { route: false, reason: "disabled" }; },
@@ -239,6 +240,8 @@ const receiverHarnessSource = receiverSource
     "const commercialQueueEligible = () => false;")
   .replace(/import \{ captureRespondAppointmentLifecycleIsolated \} from [^;]+;/,
     "const captureRespondAppointmentLifecycleIsolated = async () => ({});")
+  .replace(/import \{ recoveryPilotContactIds \} from [^;]+;/,
+    "const { recoveryPilotContactIds } = globalThis.__respondReceiverTestDeps;")
   .replace(
     /import \{[\s\S]*?\} from "\.\.\/\.\.\/\.\.\/lib\/ejecutivo\/workCenter";/,
     "const { assertSupabaseEnvironment, getAdminSupabase } = globalThis.__respondReceiverTestDeps;",
