@@ -133,10 +133,10 @@ export default async function handler(req, res, pilotMode = false) {
   try {
     assertSupabaseEnvironment();
     assertFase2AEnabled();
-    assertRespondIncrementalWorkerEnabled();
     // The scheduled legacy path always uses the three-argument claim. Only
     // the separately scheduled recovery lane can request pilot rows.
     const pilot = pilotMode === true;
+    if (!pilot) assertRespondIncrementalWorkerEnabled();
     const admin = getAdminSupabase();
     const authorization = await authorizeWorkerRequest(req, admin);
     if (!authorization) return res.status(401).json({ ok: false, error: "No autorizado." });

@@ -1,5 +1,5 @@
 import { assertSupabaseEnvironment, getAdminSupabase } from "../../../lib/ejecutivo/workCenter";
-import { assertRespondIncrementalWebhooksEnabled } from "../../../lib/ejecutivo/respondSync";
+import { assertRespondIncrementalWebhooksEnabled, isRespondIncrementalWebhooksEnabled } from "../../../lib/ejecutivo/respondSync";
 import { extractRespondWebhookEvent, isValidRespondWebhookSignature,
   readRespondWebhookBody, resolveRespondWebhookSigningKeys } from "../../../lib/ejecutivo/respondWebhook";
 import { captureRespondAdminShadowIsolated } from "../../../lib/shadow/providers/respondAdmin";
@@ -15,19 +15,25 @@ export default async function handler(req, res) {
   if (req.method !== "POST") return res.status(405).json({ ok: false, error: "Method Not Allowed" });
   try {
     assertSupabaseEnvironment();
-    assertRespondIncrementalWebhooksEnabled();
+    const incrementalEnabled = isRespondIncrementalWebhooksEnabled();
+    const pilotEnabled = process.env.RESPOND_RECOVERY_PILOT_ENABLED === "true";
+    if (!incrementalEnabled && !pilotEnabled) assertRespondIncrementalWebhooksEnabled();
     const signingKeys = resolveRespondWebhookSigningKeys();
     const body = await readRespondWebhookBody(req);
     if (!isValidRespondWebhookSignature(body, req.headers["x-webhook-signature"], signingKeys))
       return res.status(401).json({ ok: false, error: "Firma invalida." });
     const event = extractRespondWebhookEvent(body);
+    const pilotContact = pilotEnabled
+      && recoveryPilotContactIds().includes(String(event.respondContactId || ""));
+    // A Direction-only pilot must not enable the legacy receiver for every
+    // Respond contact. Outside the allowlist, preserve its disabled behavior.
+    if (!incrementalEnabled && !pilotContact) assertRespondIncrementalWebhooksEnabled();
     if (!event.supported) return res.status(200).json({ ok: true, skipped: "unsupported_event" });
     if (!event.eventId || !event.respondContactId)
       return res.status(400).json({ ok: false, error: "Evento sin event_id o contact.id." });
-    if (process.env.RESPOND_RECOVERY_PILOT_ENABLED === "true"
-        && recoveryPilotContactIds().includes(String(event.respondContactId))) {
+    if (pilotContact) {
       // Only allowlisted contacts use pilot intake. All other contacts retain
-      // the existing receiver path and its current production behavior.
+      // the existing receiver behavior, including a disabled legacy receiver.
       const pilotAdmin = getAdminSupabase();
       const { error: pilotError } = await pilotAdmin.from("gv_respond_webhook_events").insert({
         event_id: event.eventId, event_type: event.eventType,

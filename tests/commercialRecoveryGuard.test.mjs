@@ -97,10 +97,13 @@ test("pilot accepts only a distinct DEV allowlist of at most ten contacts", () =
   assert.throws(() => recoveryPilotContactIds({ ...env, RESPOND_RECOVERY_CONTACT_IDS: '["101", "outside contact"]' }));
   const receiver = readFileSync(new URL("../pages/api/webhooks/respond.js", import.meta.url), "utf8");
   assert.ok(receiver.indexOf("recoveryPilotContactIds()") < receiver.indexOf("commercialQueueEligible(event)"));
-  assert.match(receiver, /RESPOND_RECOVERY_PILOT_ENABLED === "true"\s*&& recoveryPilotContactIds\(\)\.includes\(String\(event\.respondContactId\)\)/);
+  assert.match(receiver, /const pilotEnabled = process\.env\.RESPOND_RECOVERY_PILOT_ENABLED === "true"/);
+  assert.match(receiver, /recoveryPilotContactIds\(\)\.includes\(String\(event\.respondContactId \|\| ""\)\)/);
+  assert.match(receiver, /if \(!incrementalEnabled && !pilotContact\) assertRespondIncrementalWebhooksEnabled\(\)/);
   assert.doesNotMatch(receiver, /skipped: "outside_recovery_pilot"/);
   const worker = readFileSync(new URL("../pages/api/cron/respond-webhook-worker.js", import.meta.url), "utf8");
   assert.match(worker, /const pilot = pilotMode === true/);
+  assert.match(worker, /if \(!pilot\) assertRespondIncrementalWorkerEnabled\(\)/);
   assert.match(worker, /pilot \? \{ p_not_before: notBefore, p_allowed_contact_ids: allowedContactIds \} : \{\}/);
   assert.match(worker, /if \(!pilot\) \{\s*try \{ result\.outboundOriginReconciliation = await reconcilePendingRespondOutgoingOrigins/);
   const cron = readFileSync(new URL("../vercel.json", import.meta.url), "utf8");

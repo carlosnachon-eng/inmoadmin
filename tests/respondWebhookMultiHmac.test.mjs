@@ -208,10 +208,17 @@ test("receiver conserva deduplicación y no registra secretos", () => {
   assert.doesNotMatch(receiverSource, /payload_meta:[^\n]*(signingKey|signingKeys|signature)/);
 });
 
-const receiverState = { insertResult: { error: null }, inserted: [] };
+const receiverState = { insertResult: { error: null }, inserted: [], incrementalEnabled: true };
 globalThis.__respondReceiverTestDeps = {
   assertSupabaseEnvironment() {},
-  assertRespondIncrementalWebhooksEnabled() {},
+  assertRespondIncrementalWebhooksEnabled() {
+    if (!receiverState.incrementalEnabled) {
+      const error = new Error("legacy_receiver_disabled");
+      error.statusCode = 404;
+      throw error;
+    }
+  },
+  isRespondIncrementalWebhooksEnabled() { return receiverState.incrementalEnabled; },
   getAdminSupabase() {
     return {
       from(table) {
@@ -229,7 +236,7 @@ globalThis.__respondReceiverTestDeps = {
   isValidRespondWebhookSignature,
   readRespondWebhookBody,
   resolveRespondWebhookSigningKeys,
-  recoveryPilotContactIds() { throw new Error("pilot_not_expected_in_legacy_receiver_test"); },
+  recoveryPilotContactIds() { return [String(BODY.contact.id)]; },
   async captureRespondAdminShadowIsolated() { return { status: "skipped", reason: "test" }; },
   async captureRespondMediaReferenceIsolated() { return { status: "skipped", reason: "test" }; },
   async routeRespondMessageIsolated() { return { route: false, reason: "disabled" }; },
@@ -247,8 +254,8 @@ const receiverHarnessSource = receiverSource
     "const { assertSupabaseEnvironment, getAdminSupabase } = globalThis.__respondReceiverTestDeps;",
   )
   .replace(
-    /import \{ assertRespondIncrementalWebhooksEnabled \} from "\.\.\/\.\.\/\.\.\/lib\/ejecutivo\/respondSync";/,
-    "const { assertRespondIncrementalWebhooksEnabled } = globalThis.__respondReceiverTestDeps;",
+    /import \{ assertRespondIncrementalWebhooksEnabled, isRespondIncrementalWebhooksEnabled \} from "\.\.\/\.\.\/\.\.\/lib\/ejecutivo\/respondSync";/,
+    "const { assertRespondIncrementalWebhooksEnabled, isRespondIncrementalWebhooksEnabled } = globalThis.__respondReceiverTestDeps;",
   )
   .replace(
     /import \{[\s\S]*?\} from "\.\.\/\.\.\/\.\.\/lib\/ejecutivo\/respondWebhook";/,
@@ -304,6 +311,50 @@ async function withSigningEnvironment({ plural, legacy }, callback) {
     else process.env.RESPOND_WEBHOOK_SIGNING_KEY = beforeLegacy;
   }
 }
+
+test("piloto aislado acepta sólo el Contact ID autorizado sin habilitar receiver general", async () => {
+  const previousPilot = process.env.RESPOND_RECOVERY_PILOT_ENABLED;
+  receiverState.incrementalEnabled = false;
+  receiverState.inserted = [];
+  receiverState.insertResult = { error: null };
+  process.env.RESPOND_RECOVERY_PILOT_ENABLED = "true";
+  try {
+    await withSigningEnvironment({ legacy: "pilot-key" }, async () => {
+      const inScope = responseRecorder();
+      await receiverHandler(requestFor(BODY, signatureFor("pilot-key")), inScope);
+      assert.equal(inScope.statusCode, 200);
+      assert.equal(inScope.payload.pilot, true);
+      assert.equal(receiverState.inserted.length, 1);
+      assert.equal(receiverState.inserted[0].recovery_pilot, true);
+
+      const outside = { ...BODY, event_id: "qa-outside", contact: { id: 510268527 } };
+      const outOfScope = responseRecorder();
+      await receiverHandler(requestFor(outside, signatureFor("pilot-key", outside)), outOfScope);
+      assert.equal(outOfScope.statusCode, 404);
+      assert.equal(receiverState.inserted.length, 1);
+    });
+  } finally {
+    receiverState.incrementalEnabled = true;
+    if (previousPilot === undefined) delete process.env.RESPOND_RECOVERY_PILOT_ENABLED;
+    else process.env.RESPOND_RECOVERY_PILOT_ENABLED = previousPilot;
+  }
+});
+
+test("sin piloto ni receiver general no se acepta ningún evento", async () => {
+  const previousPilot = process.env.RESPOND_RECOVERY_PILOT_ENABLED;
+  receiverState.incrementalEnabled = false;
+  receiverState.inserted = [];
+  delete process.env.RESPOND_RECOVERY_PILOT_ENABLED;
+  try {
+    const blocked = responseRecorder();
+    await receiverHandler(requestFor(BODY, signatureFor("pilot-key")), blocked);
+    assert.equal(blocked.statusCode, 404);
+    assert.equal(receiverState.inserted.length, 0);
+  } finally {
+    receiverState.incrementalEnabled = true;
+    if (previousPilot !== undefined) process.env.RESPOND_RECOVERY_PILOT_ENABLED = previousPilot;
+  }
+});
 
 test("receiver devuelve 401 para firma faltante o desconocida sin tocar la cola", async () => {
   await withSigningEnvironment({ plural: '["key-1","key-2"]' }, async () => {
