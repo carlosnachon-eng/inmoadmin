@@ -199,6 +199,23 @@ test("normaliza aliases New Incoming/Outgoing Message al constraint persistido",
   assert.match(migrationSource, /'message\.sent'/);
 });
 
+test("normaliza fechas oficiales de mensajes y conversaciones sin usar la fecha de creación del contacto", () => {
+  const examples = [
+    { event_type: "message.received", message: { timestamp: 1726740558441 }, expected: 1726740558441 },
+    { event_type: "message.sent", message: { timestamp: 1662965213 }, expected: 1662965213000 },
+    { event_type: "conversation.opened", conversation: { conversationOpenedAt: 1663274081 }, expected: 1663274081000 },
+    { event_type: "conversation.closed", conversation: { openedTime: 1663274000, closedTime: 1663274081 }, expected: 1663274081000 },
+  ];
+  for (const [index, example] of examples.entries()) {
+    const event = extractRespondWebhookEvent({
+      event_id: `official-time-${index}`,
+      contact: { id: 123, created_at: 1500000000 },
+      ...example,
+    });
+    assert.equal(event.eventOccurredAt, new Date(example.expected).toISOString());
+  }
+});
+
 test("receiver conserva deduplicación y no registra secretos", () => {
   assert.match(receiverSource, /resolveRespondWebhookSigningKeys\(\)/);
   assert.match(receiverSource, /error\?\.code === "23505"/);
