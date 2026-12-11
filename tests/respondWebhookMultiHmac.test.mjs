@@ -237,6 +237,7 @@ globalThis.__respondReceiverTestDeps = {
   readRespondWebhookBody,
   resolveRespondWebhookSigningKeys,
   recoveryPilotContactIds() { return [String(BODY.contact.id)]; },
+  recoveryNotBefore() { return "2026-12-09T00:00:00.000Z"; },
   async captureRespondAdminShadowIsolated() { return { status: "skipped", reason: "test" }; },
   async captureRespondMediaReferenceIsolated() { return { status: "skipped", reason: "test" }; },
   async routeRespondMessageIsolated() { return { route: false, reason: "disabled" }; },
@@ -247,8 +248,8 @@ const receiverHarnessSource = receiverSource
     "const commercialQueueEligible = () => false;")
   .replace(/import \{ captureRespondAppointmentLifecycleIsolated \} from [^;]+;/,
     "const captureRespondAppointmentLifecycleIsolated = async () => ({});")
-  .replace(/import \{ recoveryPilotContactIds \} from [^;]+;/,
-    "const { recoveryPilotContactIds } = globalThis.__respondReceiverTestDeps;")
+  .replace(/import \{ recoveryNotBefore, recoveryPilotContactIds \} from [^;]+;/,
+    "const { recoveryNotBefore, recoveryPilotContactIds } = globalThis.__respondReceiverTestDeps;")
   .replace(
     /import \{[\s\S]*?\} from "\.\.\/\.\.\/\.\.\/lib\/ejecutivo\/workCenter";/,
     "const { assertSupabaseEnvironment, getAdminSupabase } = globalThis.__respondReceiverTestDeps;",
@@ -321,7 +322,8 @@ test("piloto aislado acepta sólo el Contact ID autorizado sin habilitar receive
   try {
     await withSigningEnvironment({ legacy: "pilot-key" }, async () => {
       const inScope = responseRecorder();
-      await receiverHandler(requestFor(BODY, signatureFor("pilot-key")), inScope);
+      const current = { ...BODY, timestamp: "2026-12-09T00:00:00.000Z" };
+      await receiverHandler(requestFor(current, signatureFor("pilot-key", current)), inScope);
       assert.equal(inScope.statusCode, 200);
       assert.equal(inScope.payload.pilot, true);
       assert.equal(receiverState.inserted.length, 1);
@@ -330,11 +332,63 @@ test("piloto aislado acepta sólo el Contact ID autorizado sin habilitar receive
       const outside = { ...BODY, event_id: "qa-outside", contact: { id: 510268527 } };
       const outOfScope = responseRecorder();
       await receiverHandler(requestFor(outside, signatureFor("pilot-key", outside)), outOfScope);
-      assert.equal(outOfScope.statusCode, 404);
+      assert.equal(outOfScope.statusCode, 200);
+      assert.equal(outOfScope.payload.skipped, "outside_recovery_pilot");
       assert.equal(receiverState.inserted.length, 1);
     });
   } finally {
     receiverState.incrementalEnabled = true;
+    if (previousPilot === undefined) delete process.env.RESPOND_RECOVERY_PILOT_ENABLED;
+    else process.env.RESPOND_RECOVERY_PILOT_ENABLED = previousPilot;
+  }
+});
+
+test("webhook global durante el piloto no guarda ni reintenta contactos ajenos", async () => {
+  const previousPilot = process.env.RESPOND_RECOVERY_PILOT_ENABLED;
+  receiverState.incrementalEnabled = true;
+  receiverState.inserted = [];
+  process.env.RESPOND_RECOVERY_PILOT_ENABLED = "true";
+  try {
+    await withSigningEnvironment({ legacy: "pilot-key" }, async () => {
+      for (let index = 0; index < 3; index += 1) {
+        const outside = { ...BODY, event_id: `outside-${index}`, timestamp: "2026-12-09T00:01:00Z", contact: { id: 510268527 + index } };
+        const response = responseRecorder();
+        await receiverHandler(requestFor(outside, signatureFor("pilot-key", outside)), response);
+        assert.equal(response.statusCode, 200);
+        assert.equal(response.payload.skipped, "outside_recovery_pilot");
+      }
+      assert.equal(receiverState.inserted.length, 0);
+    });
+  } finally {
+    if (previousPilot === undefined) delete process.env.RESPOND_RECOVERY_PILOT_ENABLED;
+    else process.env.RESPOND_RECOVERY_PILOT_ENABLED = previousPilot;
+  }
+});
+
+test("piloto descarta eventos antiguos o sin hora y acepta el límite exacto", async () => {
+  const previousPilot = process.env.RESPOND_RECOVERY_PILOT_ENABLED;
+  receiverState.incrementalEnabled = true;
+  receiverState.inserted = [];
+  receiverState.insertResult = { error: null };
+  process.env.RESPOND_RECOVERY_PILOT_ENABLED = "true";
+  try {
+    await withSigningEnvironment({ legacy: "pilot-key" }, async () => {
+      for (const [eventId, timestamp] of [["old", "2026-12-08T23:59:59.999Z"], ["missing", undefined]]) {
+        const body = { ...BODY, event_id: eventId, timestamp };
+        const response = responseRecorder();
+        await receiverHandler(requestFor(body, signatureFor("pilot-key", body)), response);
+        assert.equal(response.statusCode, 200);
+        assert.equal(response.payload.skipped, "outside_recovery_window");
+      }
+      assert.equal(receiverState.inserted.length, 0);
+      const boundary = { ...BODY, event_id: "boundary", timestamp: "2026-12-09T00:00:00.000Z" };
+      const response = responseRecorder();
+      await receiverHandler(requestFor(boundary, signatureFor("pilot-key", boundary)), response);
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.payload.pilot, true);
+      assert.equal(receiverState.inserted.length, 1);
+    });
+  } finally {
     if (previousPilot === undefined) delete process.env.RESPOND_RECOVERY_PILOT_ENABLED;
     else process.env.RESPOND_RECOVERY_PILOT_ENABLED = previousPilot;
   }

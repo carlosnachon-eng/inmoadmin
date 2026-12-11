@@ -7,7 +7,7 @@ import { routeRespondMessageIsolated } from "../../../lib/respond/channelRouter"
 import { captureRespondMediaReferenceIsolated } from "../../../lib/shadow/media/reference";
 import { captureRespondAppointmentLifecycleIsolated } from "../../../lib/agentsV2/respondAppointmentSync";
 import { commercialQueueEligible, enqueueCommercialEvent } from "../../../lib/social/commercialQueue.js";
-import { recoveryPilotContactIds } from "../../../lib/ejecutivo/commercialRecoveryGuard.mjs";
+import { recoveryNotBefore, recoveryPilotContactIds } from "../../../lib/ejecutivo/commercialRecoveryGuard.mjs";
 
 export const config = { maxDuration: 120, api: { bodyParser: false } };
 
@@ -25,15 +25,20 @@ export default async function handler(req, res) {
     const event = extractRespondWebhookEvent(body);
     const pilotContact = pilotEnabled
       && recoveryPilotContactIds().includes(String(event.respondContactId || ""));
-    // A Direction-only pilot must not enable the legacy receiver for every
-    // Respond contact. Outside the allowlist, preserve its disabled behavior.
+    // During the bounded pilot, global delivery must not persist or retry
+    // events for contacts outside the approved sample, even if the legacy
+    // receiver flag remains enabled. With the pilot off, legacy behavior is unchanged.
+    if (pilotEnabled && !pilotContact)
+      return res.status(200).json({ ok: true, skipped: "outside_recovery_pilot" });
     if (!incrementalEnabled && !pilotContact) assertRespondIncrementalWebhooksEnabled();
     if (!event.supported) return res.status(200).json({ ok: true, skipped: "unsupported_event" });
     if (!event.eventId || !event.respondContactId)
       return res.status(400).json({ ok: false, error: "Evento sin event_id o contact.id." });
     if (pilotContact) {
-      // Only allowlisted contacts use pilot intake. All other contacts retain
-      // the existing receiver behavior, including a disabled legacy receiver.
+      const occurredAt = Date.parse(event.eventOccurredAt || "");
+      if (!Number.isFinite(occurredAt) || occurredAt < Date.parse(recoveryNotBefore()))
+        return res.status(200).json({ ok: true, skipped: "outside_recovery_window" });
+      // Only allowlisted, post-cutoff events enter the dedicated pilot lane.
       const pilotAdmin = getAdminSupabase();
       const { error: pilotError } = await pilotAdmin.from("gv_respond_webhook_events").insert({
         event_id: event.eventId, event_type: event.eventType,

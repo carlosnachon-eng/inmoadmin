@@ -100,7 +100,9 @@ test("pilot accepts only a distinct DEV allowlist of at most ten contacts", () =
   assert.match(receiver, /const pilotEnabled = process\.env\.RESPOND_RECOVERY_PILOT_ENABLED === "true"/);
   assert.match(receiver, /recoveryPilotContactIds\(\)\.includes\(String\(event\.respondContactId \|\| ""\)\)/);
   assert.match(receiver, /if \(!incrementalEnabled && !pilotContact\) assertRespondIncrementalWebhooksEnabled\(\)/);
-  assert.doesNotMatch(receiver, /skipped: "outside_recovery_pilot"/);
+  assert.match(receiver, /skipped: "outside_recovery_pilot"/);
+  assert.match(receiver, /skipped: "outside_recovery_window"/);
+  assert.ok(receiver.indexOf('skipped: "outside_recovery_pilot"') < receiver.indexOf("commercialQueueEligible(event)"));
   const worker = readFileSync(new URL("../pages/api/cron/respond-webhook-worker.js", import.meta.url), "utf8");
   assert.match(worker, /const pilot = pilotMode === true/);
   assert.match(worker, /if \(!pilot\) assertRespondIncrementalWorkerEnabled\(\)/);
