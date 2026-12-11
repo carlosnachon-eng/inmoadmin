@@ -1,7 +1,8 @@
 import { assertSupabaseEnvironment, getAdminSupabase } from "../../../lib/ejecutivo/workCenter";
 import { assertRespondIncrementalWebhooksEnabled, isRespondIncrementalWebhooksEnabled } from "../../../lib/ejecutivo/respondSync";
 import { extractRespondWebhookEvent, isValidRespondWebhookSignature,
-  readRespondWebhookBody, resolveRespondWebhookSigningKeys } from "../../../lib/ejecutivo/respondWebhook";
+  readRespondWebhookBody, resolveRespondWebhookSigningKeys,
+  trustedRespondWebhookOccurredAt } from "../../../lib/ejecutivo/respondWebhook";
 import { captureRespondAdminShadowIsolated } from "../../../lib/shadow/providers/respondAdmin";
 import { routeRespondMessageIsolated } from "../../../lib/respond/channelRouter";
 import { captureRespondMediaReferenceIsolated } from "../../../lib/shadow/media/reference";
@@ -35,14 +36,15 @@ export default async function handler(req, res) {
     if (!event.eventId || !event.respondContactId)
       return res.status(400).json({ ok: false, error: "Evento sin event_id o contact.id." });
     if (pilotContact) {
-      const occurredAt = Date.parse(event.eventOccurredAt || "");
+      const trustedOriginAt = trustedRespondWebhookOccurredAt(body, event.eventType);
+      const occurredAt = Date.parse(trustedOriginAt || "");
       if (!Number.isFinite(occurredAt) || occurredAt < Date.parse(recoveryNotBefore()))
         return res.status(200).json({ ok: true, skipped: "outside_recovery_window" });
       // Only allowlisted, post-cutoff events enter the dedicated pilot lane.
       const pilotAdmin = getAdminSupabase();
       const { error: pilotError } = await pilotAdmin.from("gv_respond_webhook_events").insert({
         event_id: event.eventId, event_type: event.eventType,
-        respond_contact_id: event.respondContactId, event_occurred_at: event.eventOccurredAt,
+        respond_contact_id: event.respondContactId, event_occurred_at: trustedOriginAt,
         message_id: event.messageId, payload_meta: event.payloadMeta,
         recovery_pilot: true,
       });
