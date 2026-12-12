@@ -17,6 +17,7 @@ const {
   isValidRespondWebhookSignature,
   readRespondWebhookBody,
   resolveRespondWebhookSigningKeys,
+  trustedRespondWebhookOccurredAt,
 } = await import("../lib/ejecutivo/respondWebhook.js");
 
 const BODY = {
@@ -27,6 +28,16 @@ const BODY = {
 const signatureFor = (key, body = BODY) => createHmac("sha256", key)
   .update(JSON.stringify(body))
   .digest("base64");
+
+test("pilot origin time uses official event fields, not envelope delivery time", () => {
+  const envelope = { timestamp: "2026-12-09T00:01:00Z" };
+  assert.equal(trustedRespondWebhookOccurredAt({ ...envelope, message: { timestamp: 1726740558441 } }, "message.received"), "2024-09-19T10:09:18.441Z");
+  assert.equal(trustedRespondWebhookOccurredAt({ ...envelope, message: { timestamp: 1662965213 } }, "message.sent"), "2022-09-12T06:46:53.000Z");
+  assert.equal(trustedRespondWebhookOccurredAt({ ...envelope, conversation: { conversationOpenedAt: 1663274081 } }, "conversation.opened"), "2022-09-15T20:34:41.000Z");
+  assert.equal(trustedRespondWebhookOccurredAt({ ...envelope, conversation: { closedTime: 1663274081 } }, "conversation.closed"), "2022-09-15T20:34:41.000Z");
+  assert.equal(trustedRespondWebhookOccurredAt(envelope, "contact.assignee.updated"), null);
+  assert.equal(trustedRespondWebhookOccurredAt(envelope, "message.received"), null);
+});
 
 test("acepta la clave singular legacy", () => {
   const keys = resolveRespondWebhookSigningKeys({ legacySigningKey: "legacy-key" });
@@ -253,6 +264,7 @@ globalThis.__respondReceiverTestDeps = {
   isValidRespondWebhookSignature,
   readRespondWebhookBody,
   resolveRespondWebhookSigningKeys,
+  trustedRespondWebhookOccurredAt,
   recoveryPilotContactIds() { return [String(BODY.contact.id)]; },
   recoveryNotBefore() { return "2026-12-09T00:00:00.000Z"; },
   async captureRespondAdminShadowIsolated() { return { status: "skipped", reason: "test" }; },
@@ -277,7 +289,7 @@ const receiverHarnessSource = receiverSource
   )
   .replace(
     /import \{[\s\S]*?\} from "\.\.\/\.\.\/\.\.\/lib\/ejecutivo\/respondWebhook";/,
-    "const { extractRespondWebhookEvent, isValidRespondWebhookSignature, readRespondWebhookBody, resolveRespondWebhookSigningKeys } = globalThis.__respondReceiverTestDeps;",
+    "const { extractRespondWebhookEvent, isValidRespondWebhookSignature, readRespondWebhookBody, resolveRespondWebhookSigningKeys, trustedRespondWebhookOccurredAt } = globalThis.__respondReceiverTestDeps;",
   )
   .replace(
     /import \{ captureRespondAdminShadowIsolated \} from "\.\.\/\.\.\/\.\.\/lib\/shadow\/providers\/respondAdmin";/,
@@ -339,7 +351,7 @@ test("piloto aislado acepta sólo el Contact ID autorizado sin habilitar receive
   try {
     await withSigningEnvironment({ legacy: "pilot-key" }, async () => {
       const inScope = responseRecorder();
-      const current = { ...BODY, timestamp: "2026-12-09T00:00:00.000Z" };
+      const current = { ...BODY, event_type: "message.received", message: { timestamp: "2026-12-09T00:00:00.000Z" } };
       await receiverHandler(requestFor(current, signatureFor("pilot-key", current)), inScope);
       assert.equal(inScope.statusCode, 200);
       assert.equal(inScope.payload.pilot, true);
@@ -368,7 +380,7 @@ test("webhook global durante el piloto no guarda ni reintenta contactos ajenos",
   try {
     await withSigningEnvironment({ legacy: "pilot-key" }, async () => {
       for (let index = 0; index < 3; index += 1) {
-        const outside = { ...BODY, event_id: `outside-${index}`, timestamp: "2026-12-09T00:01:00Z", contact: { id: 510268527 + index } };
+        const outside = { ...BODY, event_id: `outside-${index}`, event_type: "message.received", message: { timestamp: "2026-12-09T00:01:00Z" }, contact: { id: 510268527 + index } };
         const response = responseRecorder();
         await receiverHandler(requestFor(outside, signatureFor("pilot-key", outside)), response);
         assert.equal(response.statusCode, 200);
@@ -391,14 +403,14 @@ test("piloto descarta eventos antiguos o sin hora y acepta el límite exacto", a
   try {
     await withSigningEnvironment({ legacy: "pilot-key" }, async () => {
       for (const [eventId, timestamp] of [["old", "2026-12-08T23:59:59.999Z"], ["missing", undefined]]) {
-        const body = { ...BODY, event_id: eventId, timestamp };
+        const body = { ...BODY, event_id: eventId, event_type: "message.received", timestamp: "2026-12-09T00:01:00Z", message: { timestamp } };
         const response = responseRecorder();
         await receiverHandler(requestFor(body, signatureFor("pilot-key", body)), response);
         assert.equal(response.statusCode, 200);
         assert.equal(response.payload.skipped, "outside_recovery_window");
       }
       assert.equal(receiverState.inserted.length, 0);
-      const boundary = { ...BODY, event_id: "boundary", timestamp: "2026-12-09T00:00:00.000Z" };
+      const boundary = { ...BODY, event_id: "boundary", event_type: "message.received", message: { timestamp: "2026-12-09T00:00:00.000Z" } };
       const response = responseRecorder();
       await receiverHandler(requestFor(boundary, signatureFor("pilot-key", boundary)), response);
       assert.equal(response.statusCode, 200);
