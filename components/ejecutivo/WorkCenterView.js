@@ -419,6 +419,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [syncNotice, setSyncNotice] = useState(null);
   const [respondSyncProgress, setRespondSyncProgress] = useState(null);
+  const [directPilot, setDirectPilot] = useState(null);
   const [highlightedIntervention, setHighlightedIntervention] = useState(null);
 
   useEffect(() => {
@@ -488,6 +489,14 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
       setData(json);
       setLastUpdatedAt(new Date().toISOString());
       setLastSyncedAt(json?.managementSummary?.respondLastSyncedAt || json?.summary?.respondLastSyncedAt || null);
+      if (isManagerView && profile.role_id === "admin") {
+        const directResponse = await fetch("/api/ejecutivo/respond-five-live", {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (directResponse.ok) setDirectPilot(await directResponse.json());
+        else if (directResponse.status === 404) setDirectPilot(null);
+        else setDirectPilot({ ok: false, error: "La lectura actual de cinco contactos no está disponible." });
+      }
     } catch (err) {
       setError(err.message || "Error inesperado.");
     } finally {
@@ -813,6 +822,22 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
               <strong>Demostración aislada y de solo lectura.</strong> Los nombres, conversaciones, horarios y resultados son ficticios; no representan prospectos actuales ni desempeño de asesores.
             </Panel>
           ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime}/>}
+
+          {isManagerView && directPilot && <Panel style={{ marginBottom: 16 }}>
+            <h2 style={{ ...h2, fontSize: 20 }}>Cinco contactos · lectura directa de Respond.io</h2>
+            <p style={muted}>Piloto DEV de solo lectura. El último mensaje se muestra por fecha y dirección, sin contenido. Una señal no implica incumplimiento; comprueba la conversación antes de intervenir.</p>
+            {!directPilot.ok ? <p role="status">{directPilot.error}</p> : <>
+              <p style={muted}>Lectura: {fmtDateTimeShort(directPilot.checkedAt)} · Actualiza con «Actualizar indicadores»; el servidor limita las lecturas a una ventana de cinco minutos.</p>
+              <div style={{ display: "grid", gap: 10 }}>
+                {directPilot.contacts.map((contact) => <div key={contact.contactId} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 12 }}>
+                  <strong>{contact.contactName || `Contacto ${contact.contactId}`}</strong> · {contact.assigneeName || "Responsable no verificado"}
+                  <div style={muted}>ID {contact.contactId} · Conversación {contact.conversationStatus || "desconocida"} · Último mensaje {contact.lastMessageDirection || "desconocido"} {contact.lastMessageAt ? `(${fmtDateTimeShort(contact.lastMessageAt)})` : "(sin fecha verificable)"}</div>
+                  <div><strong>{contact.status === "atencion_pendiente_verificada" ? "Atención pendiente observada" : contact.status === "resuelto" ? "Resuelto en la lectura actual" : contact.status === "requiere_revision" ? "Requiere revisión" : "Datos insuficientes"}</strong> · {contact.reason}</div>
+                  <div style={muted}>Siguiente acción: {contact.status === "atencion_pendiente_verificada" ? "Revisar en Respond.io y responder si procede" : contact.status === "requiere_revision" ? "Confirmar vigencia en Respond.io" : contact.status === "resuelto" ? "Ninguna por esta señal" : "Verificar conversación y clasificación"}</div>
+                </div>)}
+              </div>
+            </>}
+          </Panel>}
 
           {error && <Panel style={{ borderColor: "#fecaca", color: "#991b1b", marginBottom: 16 }}>{error}</Panel>}
           {syncNotice && <Panel style={{ borderColor: "#fde68a", background: "#fffbeb", color: "#92400e", marginBottom: 16 }}>{syncNotice}</Panel>}
