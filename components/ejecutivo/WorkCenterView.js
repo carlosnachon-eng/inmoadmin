@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import RespondFreshnessNotice from "../RespondFreshnessNotice";
 import Head from "next/head";
 import Layout, { brand } from "../Layout";
@@ -136,6 +136,15 @@ function formatDateTime(value) {
 function fmtDateTimeShort(value) {
   if (!value) return "Sin sincronización registrada";
   return formatDateTime(value);
+}
+
+function elapsedSince(value, now = Date.now()) {
+  const timestamp = Date.parse(value || "");
+  if (!Number.isFinite(timestamp) || timestamp > now) return "Sin tiempo verificable";
+  const minutes = Math.floor((now - timestamp) / 60_000);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `${hours} h ${minutes % 60} min` : `${Math.floor(hours / 24)} días`;
 }
 
 function displayAction(value, context = {}) {
@@ -419,6 +428,8 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [syncNotice, setSyncNotice] = useState(null);
   const [respondSyncProgress, setRespondSyncProgress] = useState(null);
+  const [directPilot, setDirectPilot] = useState(null);
+  const lastDirectReadAt = useRef(0);
   const [highlightedIntervention, setHighlightedIntervention] = useState(null);
 
   useEffect(() => {
@@ -488,6 +499,20 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
       setData(json);
       setLastUpdatedAt(new Date().toISOString());
       setLastSyncedAt(json?.managementSummary?.respondLastSyncedAt || json?.summary?.respondLastSyncedAt || null);
+      if (isManagerView && profile.role_id === "admin"
+          && (!silent || Date.now() - lastDirectReadAt.current >= 5 * 60_000)) {
+        lastDirectReadAt.current = Date.now();
+        try {
+          const directResponse = await fetch("/api/ejecutivo/respond-five-live", {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (directResponse.ok) setDirectPilot(await directResponse.json());
+          else if (directResponse.status === 404) setDirectPilot(null);
+          else setDirectPilot({ ok: false, error: "La lectura actual de cinco contactos no está disponible." });
+        } catch {
+          setDirectPilot({ ok: false, error: "No se pudo actualizar Respond.io; no asumas que no hay pendientes." });
+        }
+      }
     } catch (err) {
       setError(err.message || "Error inesperado.");
     } finally {
@@ -813,6 +838,25 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
               <strong>Demostración aislada y de solo lectura.</strong> Los nombres, conversaciones, horarios y resultados son ficticios; no representan prospectos actuales ni desempeño de asesores.
             </Panel>
           ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime}/>}
+
+          {isManagerView && directPilot && <Panel style={{ marginBottom: 16 }}>
+            <h2 style={{ ...h2, fontSize: 20 }}>Cinco contactos · lectura directa de Respond.io</h2>
+            <p style={muted}>Lectura directa de solo cinco contactos para Dirección. El último mensaje se muestra por fecha y dirección; abre Respond.io para leer su contenido. Una señal no implica incumplimiento.</p>
+            {!directPilot.ok ? <p role="status">{directPilot.error}</p> : <>
+              <p style={muted}>Lectura: {fmtDateTimeShort(directPilot.checkedAt)} · Actualización automática cada cinco minutos mientras esta vista esté abierta y visible.</p>
+              <div style={{ display: "grid", gap: 10 }}>
+                {directPilot.contacts.map((contact) => <div key={contact.contactId} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 12 }}>
+                  <strong>{contact.contactName || `Contacto ${contact.contactId}`}</strong> · {contact.assigneeName || "Responsable no verificado"}
+                  <div style={muted}>ID {contact.contactId} · Conversación {contact.conversationStatus || "desconocida"} · Último mensaje {contact.lastMessageDirection || "desconocido"} {contact.lastMessageAt ? `(${fmtDateTimeShort(contact.lastMessageAt)})` : "(sin fecha verificable)"}</div>
+                  {contact.waitingSince && <div style={muted}>Tiempo desde el último entrante sin respuesta posterior observada: {elapsedSince(contact.waitingSince)}</div>}
+                  {!contact.waitingSince && contact.lastMessageDirection === "entrante" && contact.lastInboundAt && <div style={muted}>Antigüedad del último entrante: {elapsedSince(contact.lastInboundAt)} · No se considera pendiente verificado.</div>}
+                  <div><strong>{contact.status === "atencion_pendiente_verificada" ? "Atención pendiente observada" : contact.status === "resuelto" ? "Resuelto en la lectura actual" : contact.status === "requiere_revision" ? "Requiere revisión" : "Datos insuficientes"}</strong> · {contact.reason}</div>
+                  <div style={muted}>Siguiente acción: {contact.status === "atencion_pendiente_verificada" ? "Revisar en Respond.io y responder si procede" : contact.status === "requiere_revision" ? "Confirmar vigencia en Respond.io" : contact.status === "resuelto" ? "Ninguna por esta señal" : "Verificar conversación y clasificación"}</div>
+                  {contact.respondDeepLink && <a href={contact.respondDeepLink} target="_blank" rel="noopener noreferrer">Abrir conversación en Respond.io</a>}
+                </div>)}
+              </div>
+            </>}
+          </Panel>}
 
           {error && <Panel style={{ borderColor: "#fecaca", color: "#991b1b", marginBottom: 16 }}>{error}</Panel>}
           {syncNotice && <Panel style={{ borderColor: "#fde68a", background: "#fffbeb", color: "#92400e", marginBottom: 16 }}>{syncNotice}</Panel>}
