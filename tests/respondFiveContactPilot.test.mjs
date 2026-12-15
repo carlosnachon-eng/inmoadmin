@@ -11,10 +11,12 @@ const base = {
   respond_unanswered_since: iso(1), respond_last_human_outbound_at: null,
 };
 
-test("solo DEV con credencial existente habilita lectura directa", () => {
-  const env = { RESPOND_FIVE_CONTACT_READ_ENABLED: "true", SUPABASE_ENVIRONMENT: "dev", VERCEL_ENV: "preview", RESPOND_IO_TOKEN: "fixture" };
+test("sólo Producción canónica o DEV explícito con credencial habilitan lectura directa", () => {
+  const env = { RESPOND_FIVE_CONTACT_READ_ENABLED: "true", SUPABASE_ENVIRONMENT: "dev", VERCEL_ENV: "preview", NEXT_PUBLIC_SUPABASE_URL: "https://hjfwjnejbcpmknvfpdcq.supabase.co", RESPOND_IO_TOKEN: "fixture" };
   assert.equal(fiveContactPilotEnabled(env), true);
   assert.equal(fiveContactPilotEnabled({ ...env, VERCEL_ENV: "production" }), false);
+  assert.equal(fiveContactPilotEnabled({ ...env, VERCEL_ENV: "production", SUPABASE_ENVIRONMENT: "production", NEXT_PUBLIC_SUPABASE_URL: "https://bnzrnizrmonjxlktbhlp.supabase.co" }), true);
+  assert.equal(fiveContactPilotEnabled({ ...env, RESPOND_FIVE_CONTACT_READ_ENABLED: "false" }), false);
   assert.equal(fiveContactPilotEnabled({ ...env, RESPOND_IO_TOKEN: "" }), false);
 });
 
@@ -39,6 +41,7 @@ test("lee exactamente cinco IDs por GET y nunca transmite cuerpo de mensajes", a
   assert.deepEqual(readIds, FIVE_CONTACT_IDS);
   assert.equal(contacts.length, 5);
   assert.equal(JSON.stringify(contacts).includes("contenido privado"), false);
+  assert.equal(contacts[0].waitingSince, base.respond_unanswered_since);
 });
 
 test("un fallo GET queda como dato insuficiente y no detiene los otros contactos", async () => {

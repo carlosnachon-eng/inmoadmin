@@ -1,14 +1,15 @@
-import { assertSupabaseEnvironment, authHeaderToken, getAdminSupabase, getServerSupabase } from "../../../lib/ejecutivo/workCenter";
+import { assertSupabaseEnvironment, authHeaderToken, getAdminSupabase, getServerSupabase, respondInboxLink } from "../../../lib/ejecutivo/workCenter";
 import { buildRespondSnapshot, fetchRespondContact, readRespondMessages } from "../../../lib/ejecutivo/respondSync";
 import { fiveContactPilotEnabled, readFiveContacts } from "../../../lib/ejecutivo/respondFiveContactPilot.mjs";
 
 const CACHE_MS = 5 * 60_000;
+export const config = { maxDuration: 60 };
 let cached = null;
 let inFlight = null;
 
 export default async function handler(req, res) {
   if (req.method !== "GET") return res.status(405).json({ ok: false });
-  if (!fiveContactPilotEnabled()) return res.status(404).json({ ok: false, error: "Lectura directa no habilitada en DEV." });
+  if (!fiveContactPilotEnabled()) return res.status(404).json({ ok: false, error: "Lectura directa no habilitada." });
   const token = authHeaderToken(req);
   if (!token) return res.status(401).json({ ok: false, error: "Sesión requerida." });
   try {
@@ -40,7 +41,12 @@ export default async function handler(req, res) {
       })().finally(() => { inFlight = null; });
       await inFlight;
     }
-    return res.status(200).json({ ok: true, mode: "lectura_get_dev", checkedAt: new Date(cached.at).toISOString(), contacts: cached.contacts });
+    return res.status(200).json({
+      ok: true,
+      mode: "lectura_get_cinco_contactos",
+      checkedAt: new Date(cached.at).toISOString(),
+      contacts: cached.contacts.map((contact) => ({ ...contact, respondDeepLink: respondInboxLink(contact.contactId) })),
+    });
   } catch {
     return res.status(503).json({ ok: false, error: "No fue posible leer Respond.io; ningún contacto se considera actualizado." });
   }
