@@ -428,7 +428,8 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [syncNotice, setSyncNotice] = useState(null);
   const [respondSyncProgress, setRespondSyncProgress] = useState(null);
-  const [directPilot, setDirectPilot] = useState(null);
+  const [liveCommercial, setLiveCommercial] = useState(null);
+  const [liveLimit, setLiveLimit] = useState(100);
   const lastDirectReadAt = useRef(0);
   const [highlightedIntervention, setHighlightedIntervention] = useState(null);
 
@@ -503,14 +504,13 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
           && (!silent || Date.now() - lastDirectReadAt.current >= 5 * 60_000)) {
         lastDirectReadAt.current = Date.now();
         try {
-          const directResponse = await fetch("/api/ejecutivo/respond-five-live", {
+          const directResponse = await fetch("/api/ejecutivo/respond-commercial-live", {
             headers: { Authorization: `Bearer ${accessToken}` },
           });
-          if (directResponse.ok) setDirectPilot(await directResponse.json());
-          else if (directResponse.status === 404) setDirectPilot(null);
-          else setDirectPilot({ ok: false, error: "La lectura actual de cinco contactos no está disponible." });
+          if (directResponse.ok) setLiveCommercial(await directResponse.json());
+          else setLiveCommercial({ ok: false, error: "La lectura comercial actual no está disponible." });
         } catch {
-          setDirectPilot({ ok: false, error: "No se pudo actualizar Respond.io; no asumas que no hay pendientes." });
+          setLiveCommercial({ ok: false, error: "No se pudo consultar la actualización comercial; no asumas que no hay pendientes." });
         }
       }
     } catch (err) {
@@ -837,24 +837,30 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
             <Panel style={{ marginBottom: 16, borderColor: "#fde68a", background: "#fffbeb" }}>
               <strong>Demostración aislada y de solo lectura.</strong> Los nombres, conversaciones, horarios y resultados son ficticios; no representan prospectos actuales ni desempeño de asesores.
             </Panel>
-          ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime}/>}
+          ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime} livePanelActive={isManagerView && profile?.role_id === "admin"}/>}
 
-          {isManagerView && directPilot && <Panel style={{ marginBottom: 16 }}>
-            <h2 style={{ ...h2, fontSize: 20 }}>Cinco contactos · lectura directa de Respond.io</h2>
-            <p style={muted}>Lectura directa de solo cinco contactos para Dirección. El último mensaje se muestra por fecha y dirección; abre Respond.io para leer su contenido. Una señal no implica incumplimiento.</p>
-            {!directPilot.ok ? <p role="status">{directPilot.error}</p> : <>
-              <p style={muted}>Lectura: {fmtDateTimeShort(directPilot.checkedAt)} · Actualización automática cada cinco minutos mientras esta vista esté abierta y visible.</p>
+          {isManagerView && profile?.role_id === "admin" && liveCommercial && <Panel style={{ marginBottom: 16 }}>
+            <h2 style={{ ...h2, fontSize: 20 }}>Conversaciones actuales · Ventas y Rentas</h2>
+            <p style={muted}>Actualización en servidor cada cinco minutos, por lotes. Los mensajes se muestran sólo por fecha y dirección; abre Respond.io para leer su contenido. Ninguna señal implica incumplimiento por sí sola.</p>
+            {!liveCommercial.ok ? <p role="status">{liveCommercial.error}</p> : <>
+              <p style={muted}>{liveCommercial.total} conversaciones observadas abiertas en su última lectura · {liveCommercial.fresh} con lectura reciente (hasta dos horas) · Último lote: {fmtDateTimeShort(liveCommercial.lastRun?.finished_at || liveCommercial.lastRun?.started_at)} · {liveCommercial.lastCompleteCycleAt ? `Último recorrido completo: ${fmtDateTimeShort(liveCommercial.lastCompleteCycleAt)}` : "Primer recorrido aún incompleto"}. {liveCommercial.truncated ? "La vista alcanzó su límite de 10,000 registros; revisar cobertura." : ""}</p>
+              <p style={{ ...muted, fontWeight: 700 }}>
+                {liveCommercial.contacts.filter((row) => row.status === "atencion_pendiente_verificada").length} pendientes observados · {liveCommercial.contacts.filter((row) => row.status === "requiere_revision").length} por revisar · {liveCommercial.contacts.filter((row) => row.status === "datos_insuficientes").length} con datos insuficientes · {liveCommercial.contacts.filter((row) => row.status === "resuelto").length} atendidos en la lectura
+              </p>
+              {liveCommercial.lastRun?.status === "failed" && <p role="status" style={{ color: brand.red }}>El último lote falló. Los registros antiguos se marcan como datos insuficientes; esto no significa cero actividad.</p>}
+              {!liveCommercial.total && <p role="status">Aún no hay una lectura comercial completa. Esto no equivale a cero conversaciones activas.</p>}
               <div style={{ display: "grid", gap: 10 }}>
-                {directPilot.contacts.map((contact) => <div key={contact.contactId} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 12 }}>
+                {liveCommercial.contacts.slice(0, liveLimit).map((contact) => <div key={contact.contactId} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 12 }}>
                   <strong>{contact.contactName || `Contacto ${contact.contactId}`}</strong> · {contact.assigneeName || "Responsable no verificado"}
-                  <div style={muted}>ID {contact.contactId} · Conversación {contact.conversationStatus || "desconocida"} · Último mensaje {contact.lastMessageDirection || "desconocido"} {contact.lastMessageAt ? `(${fmtDateTimeShort(contact.lastMessageAt)})` : "(sin fecha verificable)"}</div>
+                  <div style={muted}>ID {contact.contactId} · Último mensaje {contact.lastMessageDirection || "desconocido"} {contact.lastMessageAt ? `(${fmtDateTimeShort(contact.lastMessageAt)})` : "(sin fecha verificable)"} · Lectura: {fmtDateTimeShort(contact.checkedAt)}</div>
                   {contact.waitingSince && <div style={muted}>Tiempo desde el último entrante sin respuesta posterior observada: {elapsedSince(contact.waitingSince)}</div>}
                   {!contact.waitingSince && contact.lastMessageDirection === "entrante" && contact.lastInboundAt && <div style={muted}>Antigüedad del último entrante: {elapsedSince(contact.lastInboundAt)} · No se considera pendiente verificado.</div>}
                   <div><strong>{contact.status === "atencion_pendiente_verificada" ? "Atención pendiente observada" : contact.status === "resuelto" ? "Resuelto en la lectura actual" : contact.status === "requiere_revision" ? "Requiere revisión" : "Datos insuficientes"}</strong> · {contact.reason}</div>
-                  <div style={muted}>Siguiente acción: {contact.status === "atencion_pendiente_verificada" ? "Revisar en Respond.io y responder si procede" : contact.status === "requiere_revision" ? "Confirmar vigencia en Respond.io" : contact.status === "resuelto" ? "Ninguna por esta señal" : "Verificar conversación y clasificación"}</div>
+                  <div style={muted}>Siguiente acción: {contact.nextAction}</div>
                   {contact.respondDeepLink && <a href={contact.respondDeepLink} target="_blank" rel="noopener noreferrer">Abrir conversación en Respond.io</a>}
                 </div>)}
               </div>
+              {liveCommercial.contacts.length > liveLimit && <button style={{ ...secondaryButtonStyle, marginTop: 12 }} onClick={() => setLiveLimit((current) => current + 100)}>Mostrar 100 más</button>}
             </>}
           </Panel>}
 
