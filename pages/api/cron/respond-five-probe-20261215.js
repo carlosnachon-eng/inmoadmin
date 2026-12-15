@@ -19,7 +19,7 @@ export default async function handler(req, res) {
   try { ids = JSON.parse(process.env.RESPOND_PROBE_CONTACT_IDS || ""); }
   catch { return res.status(503).json({ ok: false, reason: "missing_allowlist" }); }
   if (!Array.isArray(ids) || ids.length !== 5 || new Set(ids).size !== 5
-    || ids.some(id => typeof id !== "string" || !/^\\d{7,10}$/.test(id)))
+    || ids.some(id => typeof id !== "string" || !/^[0-9]{7,10}$/.test(id)))
     return res.status(503).json({ ok: false, reason: "invalid_allowlist" });
 
   const results = [];
