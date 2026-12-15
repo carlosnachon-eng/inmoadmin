@@ -66,6 +66,10 @@
       "schedule": "*/5 * * * *"
     },
     {
+      "path": "/api/cron/respond-commercial-live",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/cron/shadow-operational-events",
       "schedule": "*/5 * * * *"
     },

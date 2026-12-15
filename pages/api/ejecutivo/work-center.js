@@ -1,4 +1,5 @@
 import { RESPOND_COMMERCIAL_HOLD, respondFreshness } from "../../../lib/respondDegradedMode.js";
+import { LIVE_MODE } from "../../../lib/ejecutivo/respondCommercialLive.mjs";
 import { currentSalesEdges, isHistoricalIntervention, recoveryReadEnabled, recoveryNotBefore, recoveryPilotContactIds, classifyRecoverySnapshot, classifyCommercialAttention, isVerifiedSalesRentalSnapshot, scopeVerifiedSalesRentalManagementData } from "../../../lib/ejecutivo/commercialRecoveryGuard.mjs";
 import {
   ADVISOR_ROLE,
@@ -392,7 +393,8 @@ export default async function handler(req, res) {
     const observed = (rows) => (rows || []).filter((row) => inPilot(row) && Date.parse(row.respond_last_synced_at || "") >= Date.parse(notBefore))
       .map((row) => ({ ...row, recoverySignal: classifyRecoverySnapshot(row, { notBefore }) }))
       .filter((row) => row.recoverySignal.status !== "datos_insuficientes");
-    const frozenRespond = respondFreshness([...(snapshotsRes.data || []), ...(unassignedSnapshotsRes.data || [])].filter(inPilot));
+    const frozenRespond = respondFreshness([...(snapshotsRes.data || []), ...(unassignedSnapshotsRes.data || [])]
+      .filter(inPilot).filter((row) => row.metadata?.sync_mode !== LIVE_MODE));
     const recoveryFresh = recoveryReading && frozenRespond.lastUpdatedAt
       && Date.now() - Date.parse(frozenRespond.lastUpdatedAt) <= 30 * 60_000;
     const scopedSnapshots = (RESPOND_COMMERCIAL_HOLD && !recoveryReading) || snapshotsMissing ? []
