@@ -25,7 +25,9 @@ test("sólo el filtro explícito de conversaciones abiertas puede alimentar el l
 });
 
 test("el cursor sólo acepta el endpoint de lista de Respond y no repite ni redirige a otra API", () => {
-  assert.equal(safeListCursor("https://api.respond.io/v2/contact/list?limit=50&cursorId=123"), "/v2/contact/list?limit=50&cursorId=123");
+  assert.equal(safeListCursor("https://api.respond.io/v2/contact/list?limit=50&cursorId=123"), "/contact/list?limit=50&cursorId=123");
+  assert.equal(safeListCursor("/v2/contact/list?limit=50&cursorId=123"), "/contact/list?limit=50&cursorId=123");
+  assert.equal(safeListCursor("/contact/list?limit=50&cursorId=123"), "/contact/list?limit=50&cursorId=123");
   assert.throws(() => safeListCursor("https://attacker.test/v2/contact/list?cursorId=123"), /invalid/);
   assert.throws(() => safeListCursor("https://api.respond.io/v2/contact/id:1?cursorId=123"), /invalid/);
   assert.throws(() => safeListCursor("https://api.respond.io/v2/contact/list?limit=50"), /invalid/);
