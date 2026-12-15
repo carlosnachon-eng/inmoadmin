@@ -136,10 +136,6 @@
     {
       "path": "/api/cron/instagram-comment-automation",
       "schedule": "* * * * *"
-    },
-    {
-      "path": "/api/cron/respond-five-probe-20261215",
-      "schedule": "* * * * *"
     }
   ]
 }
