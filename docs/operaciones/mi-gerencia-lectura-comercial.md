@@ -13,7 +13,7 @@ modifica responsables.
 - `RESPOND_COMMERCIAL_LIVE_POLL_ENABLED=true` habilita la lectura únicamente en
   el despliegue de Producción enlazado al Supabase productivo. Ausente o distinto
   de `true` deja el cron inerte (HTTP 200, sin lecturas ni escrituras).
-- Cada ejecución reclama un único lote de hasta 50 contactos mediante el índice
+- Cada ejecución reclama un único lote de hasta 100 contactos mediante el índice
   único de `gv_respond_sync_runs` sobre `status='running'`. Un fallo conserva el
   cursor del último lote completo; la siguiente ejecución repite ese lote con
   upsert por `respond_contact_id`, sin duplicar contactos.

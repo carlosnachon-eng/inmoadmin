@@ -1,6 +1,6 @@
 import { assertSupabaseEnvironment, authHeaderToken, getAdminSupabase, getServerSupabase, respondInboxLink } from "../../../lib/ejecutivo/workCenter";
 import { classifyDirectRead } from "../../../lib/ejecutivo/respondFiveContactPilot.mjs";
-import { LIVE_FRESH_MS, LIVE_MODE, isCurrentLiveSnapshot } from "../../../lib/ejecutivo/respondCommercialLive.mjs";
+import { LIVE_FRESH_MS, LIVE_MODE, isCurrentLiveSnapshot, seenInCompleteCycle } from "../../../lib/ejecutivo/respondCommercialLive.mjs";
 
 const COLUMNS = "respond_contact_id,mapped_profile_id,respond_assignee_email,respond_conversation_status,respond_last_inbound_at,respond_last_outbound_at,respond_last_human_outbound_at,respond_unanswered_since,respond_last_synced_at,respond_record_active,respond_blocked,atn_area,atn_servicio,atn_proxima_accion,metadata";
 
@@ -43,14 +43,14 @@ export default async function handler(req, res) {
       admin.from("profiles").select("id,full_name,email,role_id,active").eq("active", true),
       admin.from("gv_respond_sync_runs").select("status,started_at,finished_at,metadata")
         .contains("metadata", { mode: LIVE_MODE }).order("started_at", { ascending: false }).limit(1).maybeSingle(),
-      admin.from("gv_respond_sync_runs").select("finished_at")
+      admin.from("gv_respond_sync_runs").select("finished_at,metadata")
         .contains("metadata", { mode: LIVE_MODE }).eq("coverage_complete", true)
         .order("finished_at", { ascending: false }).limit(1).maybeSingle(),
     ]);
     if (profilesResult.error || runsResult.error || cycleResult.error) throw profilesResult.error || runsResult.error || cycleResult.error;
     const profiles = new Map((profilesResult.data || []).map((row) => [row.id, row]));
     const now = Date.now();
-    const contacts = live.rows.map((row) => {
+    const contacts = live.rows.filter((row) => seenInCompleteCycle(row, cycleResult.data?.metadata?.cycle_started_at)).map((row) => {
       const signal = classifyDirectRead(row, { now, maxSyncedAgeMs: LIVE_FRESH_MS });
       const lastInbound = row.respond_last_inbound_at || null;
       const lastOutbound = row.respond_last_outbound_at || null;

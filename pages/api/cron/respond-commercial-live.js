@@ -95,8 +95,9 @@ export default async function handler(req, res) {
     }
     const completed = await latestRun(admin, "completed");
     const cursor = safeListCursor(completed?.metadata?.next_cursor);
+    const cycleStartedAt = cursor ? completed?.metadata?.cycle_started_at || null : new Date().toISOString();
     const { data: run, error: startError } = await admin.from("gv_respond_sync_runs")
-      .insert({ status: "running", current_cursor: cursor, metadata: liveRunMetadata({ cursor }) })
+      .insert({ status: "running", current_cursor: cursor, metadata: liveRunMetadata({ cursor, cycleStartedAt }) })
       .select("id").single();
     if (startError?.code === "23505") return res.status(200).json({ ok: true, skipped: "run_in_progress" });
     if (startError) throw startError;
@@ -111,7 +112,7 @@ export default async function handler(req, res) {
         .upsert(snapshots, { onConflict: "respond_contact_id" });
       if (error) throw error;
     }
-    const metadata = liveRunMetadata({ cursor, nextCursor, contactsSeen: contacts.length,
+    const metadata = liveRunMetadata({ cursor, nextCursor, cycleStartedAt, contactsSeen: contacts.length,
       contactsUpdated: snapshots.length, contactsExcluded: excluded });
     const { error: doneError } = await admin.from("gv_respond_sync_runs")
       .update({ status: "completed", finished_at: new Date().toISOString(), current_cursor: nextCursor,
