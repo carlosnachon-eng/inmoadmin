@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  LIVE_MODE, LIVE_FRESH_MS, assertOpenList, isCurrentLiveSnapshot,
-  liveListBody, livePollingEnabled, liveRunMetadata, safeListCursor,
+  LIVE_MODE, LIVE_BATCH_SIZE, LIVE_FRESH_MS, assertOpenList, isCurrentLiveSnapshot,
+  liveListBody, livePollingEnabled, liveRunMetadata, safeListCursor, seenInCompleteCycle,
 } from "../lib/ejecutivo/respondCommercialLive.mjs";
 import { classifyDirectRead } from "../lib/ejecutivo/respondFiveContactPilot.mjs";
 
@@ -18,6 +18,7 @@ test("el cron falla cerrado fuera de Producción o sin interruptor/credenciales"
 });
 
 test("sólo el filtro explícito de conversaciones abiertas puede alimentar el lote", () => {
+  assert.equal(LIVE_BATCH_SIZE, 100);
   assert.deepEqual(liveListBody().filter.$and, [{ category: "contactField", field: "status", operator: "isEqualTo", value: "open" }]);
   assert.deepEqual(assertOpenList([{ id: 1, status: "open" }, { id: 2, status: "open" }]), ["1", "2"]);
   assert.throws(() => assertOpenList([{ id: 1, status: "closed" }]), /respond_open_filter_unverified/);
@@ -46,8 +47,18 @@ test("los snapshots viejos o sin lectura completa no se presentan como pendiente
 });
 
 test("el estado del lote conserva cursor y cobertura, sin tocar trabajos comerciales", () => {
-  assert.deepEqual(liveRunMetadata({ cursor: "/v2/contact/list?cursorId=1", nextCursor: null, contactsSeen: 50 }), {
+  assert.deepEqual(liveRunMetadata({ cursor: "/v2/contact/list?cursorId=1", nextCursor: null, cycleStartedAt: "2026-12-15T18:00:00Z", contactsSeen: 100 }), {
     mode: LIVE_MODE, cursor: "/v2/contact/list?cursorId=1", next_cursor: null,
-    contacts_seen: 50, contacts_updated: 0, contacts_excluded: 0, errors: 0, paused: false,
+    cycle_started_at: "2026-12-15T18:00:00Z", contacts_seen: 100,
+    contacts_updated: 0, contacts_excluded: 0, errors: 0, paused: false,
   });
+});
+
+test("tras un recorrido completo no se muestran contactos que ya salieron de la lista abierta", () => {
+  const cycle = "2026-12-15T18:00:00Z";
+  assert.equal(seenInCompleteCycle({ respond_last_synced_at: cycle }, cycle), true);
+  assert.equal(seenInCompleteCycle({ respond_last_synced_at: "2026-12-15T17:59:59Z" }, cycle), false);
+  assert.equal(seenInCompleteCycle({ respond_last_synced_at: "2026-12-15T18:00:01Z" }, cycle), true);
+  assert.equal(seenInCompleteCycle({ respond_last_synced_at: null }, cycle), false);
+  assert.equal(seenInCompleteCycle({ respond_last_synced_at: "2026-12-15T17:59:59Z" }, null), true);
 });
