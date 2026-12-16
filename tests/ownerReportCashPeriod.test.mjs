@@ -299,3 +299,64 @@ test("owner report has a non-additive breakdown of cross-month receipts with com
   assert.match(text, /Administración", "Líquido incluido"/);
   assert.match(text, /Estos importes y sus comisiones ya estan incluidos/);
 });
+
+test("Kenza: $2,990 maintenance booked as condominio expense in settled November is never charged again in December", () => {
+  const ownerEmail = "owner-kenza@example.com";
+  const properties = [{ name: "Kenza", owner_email: ownerEmail }];
+  const ticket = {
+    id: "ticket-kenza-2990", property_name: "Kenza",
+    title: "Mantenimiento a canceleria de baños",
+    description: "Reparación de 2 canceles de baño y mantenimiento de boiler",
+    payer: "propietario", charged_amount: 2990, advance_amount: 0,
+    advance_paid: false, descontado_de_liquidacion: false,
+    created_at: "2026-11-13T22:53:55Z",
+  };
+  const expense = {
+    id: "expense-kenza-2990", property_name: "Kenza",
+    category: "condominio", description: "Mantenimiento a canceleria",
+    amount: 2990, paid_by: "propietario", date: "2026-11-17",
+  };
+  const cleaning = {
+    property_name: "Kenza", category: "otro", description: "Servicio de limpieza",
+    amount: 300, paid_by: "propietario", date: "2026-11-17",
+  };
+  const first = {
+    ownerEmail, properties, period: "2026-11", contracts: [], payments: [],
+    ownerPayments: [], cashMovements: [], propertyExpenses: [expense, cleaning],
+    maintenanceTickets: [ticket],
+  };
+  assert.equal(maintenanceAlreadyInExpenses(ticket, first.propertyExpenses, first.maintenanceTickets), true);
+  const november = calculateOwnerLiquidation(first);
+  assert.equal(november.totalExpenses, 3290);
+  assert.equal(november.totalDiscountedMaintenance, 0);
+  const december = calculateOwnerLiquidation({
+    ...first, period: "2026-12",
+    ownerPayments: [{
+      owner_email: ownerEmail, period_key: "2026-11",
+      total_rent: 14500, total_commission: 1450,
+      total_liquid: 9760, amount_paid: 9760, status: "pagado",
+    }],
+  });
+  assert.equal(december.totalPriorMaintenance, 0);
+  assert.equal(december.totalDiscountedMaintenance, 0);
+  assert.equal(december.priorBalance, 0);
+});
+
+test("category-independent maintenance matching still rejects ambiguous and unrelated entries", () => {
+  const ticket = {
+    property_name: "Kenza", title: "Mantenimiento a canceleria de baños",
+    payer: "propietario", charged_amount: 2990,
+    created_at: "2026-11-13T22:53:55Z",
+  };
+  const expense = {
+    property_name: "Kenza", category: "condominio",
+    description: "Mantenimiento a canceleria", paid_by: "propietario",
+    amount: 2990, date: "2026-11-17",
+  };
+  assert.equal(maintenanceAlreadyInExpenses(ticket, [expense, { ...expense }], [ticket]), false);
+  assert.equal(maintenanceAlreadyInExpenses(ticket, [{ ...expense, description: "Reparación de motor" }], [ticket]), false);
+  assert.equal(maintenanceAlreadyInExpenses(ticket, [{ ...expense, date: "2026-12-17" }], [ticket]), false);
+  assert.equal(maintenanceAlreadyInExpenses(ticket, [expense], [ticket, { ...ticket }]), false);
+  assert.equal(maintenanceAlreadyInExpenses(ticket, [{ ...expense, amount: 2500 }], [ticket]), false);
+  assert.equal(maintenanceAlreadyInExpenses(ticket, [{ ...expense, property_name: "Otro" }], [ticket]), false);
+});
