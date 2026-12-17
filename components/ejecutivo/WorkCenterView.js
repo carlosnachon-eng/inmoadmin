@@ -4,6 +4,7 @@ import Head from "next/head";
 import Layout, { brand } from "../Layout";
 import { supabase } from "../../lib/supabase";
 import { classifyCommercialAttention } from "../../lib/ejecutivo/commercialRecoveryGuard.mjs";
+import { executiveLiveSummary } from "../../lib/ejecutivo/executiveLiveSummary.mjs";
 import {
   requestManagementIntervention,
   subscribeVisibleRefresh,
@@ -330,18 +331,65 @@ function Card({ label, value, sub, strong }) {
   );
 }
 
-function EmptyModuleNotice({ data }) {
+function EmptyModuleNotice({ data, liveSummary }) {
   const coverage = data?.dataCoverage || {};
   const interventions = data?.interventions || [];
-  if (coverage.opportunities || coverage.respondSnapshots || interventions.length) return null;
+  if (coverage.opportunities || coverage.respondSnapshots || interventions.length || liveSummary?.observed) return null;
   return (
     <Panel style={{ marginBottom: 16, borderColor: "#fde68a", background: "#fffbeb" }}>
-      <strong style={{ color: "#92400e" }}>Fase 2A sin datos cargados todavía.</strong>
+      <strong style={{ color: "#92400e" }}>Sin cobertura comercial actual comprobada.</strong>
       <p style={{ margin: "6px 0 0", color: "#6b7280", fontSize: 12, lineHeight: 1.45 }}>
         Aún no hay oportunidades registradas en este módulo, no se ha realizado una sincronización de conversaciones
         o no existen intervenciones guardadas. Los indicadores se muestran como estado inicial, no como conclusión comercial definitiva.
       </p>
     </Panel>
+  );
+}
+
+function ExecutiveLiveDashboard({ live, summary, data, demo }) {
+  const management = data?.managementSummary || {};
+  const opportunityCount = data?.dataCoverage?.opportunities;
+  const coverage = Boolean(live?.lastCompleteCycleAt) && summary?.fresh === summary?.observed && !live?.truncated;
+  return (
+    <section style={{ marginBottom: 16 }} aria-label="Situación comercial actual">
+      <h2 style={{ ...h2, fontSize: 21 }}>Situación comercial · Ventas y Rentas</h2>
+      <p style={muted}>Lectura directa de Respond.io: conversaciones abiertas observadas, no prospectos calificados ni operaciones. Los indicadores de citas y oportunidades proceden de registros estructurados de InmoAdmin.</p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(185px, 1fr))", gap: 10, marginTop: 12 }}>
+        <Card label="Conversaciones abiertas observadas" value={demo ? "No conectado" : summary ? summary.observed : "Sin dato vigente"} sub={summary ? `${summary.fresh} con lectura reciente; ${coverage ? "cobertura completa" : "cobertura parcial"}` : "No equivale a cero actividad."} />
+        <Card label="Atención pendiente verificada" value={demo ? "No conectado" : summary ? summary.pending : "Sin dato vigente"} sub={summary?.oldestPending ? `La espera más antigua inició hace ${elapsedSince(summary.oldestPending)}` : "Sólo mensajes entrantes sin respuesta posterior observada."} strong={summary?.pending > 0} />
+        <Card label="Por revisar / datos insuficientes" value={demo ? "No conectado" : summary ? `${summary.review} / ${summary.insufficient}` : "Sin dato vigente"} sub="No constituyen incumplimiento ni oportunidad calificada." />
+        <Card label="Citas agendadas hoy" value={demo || management.citasHoy == null ? "Sin dato verificable" : management.citasHoy} sub="Registros de InmoAdmin; no inferidas de conversaciones." />
+        <Card label="Visitas solicitadas / realizadas" value={demo || management.citasEquipo == null ? "Sin dato verificable" : `Sin dato / ${management.citasEquipo}`} sub="Solicitudes no estructuradas no se cuentan." />
+        <Card label="Oportunidades registradas" value={demo || !opportunityCount ? "Sin registro verificable" : opportunityCount} sub="No equivale al número real de oportunidades comerciales." />
+        <Card label="Pipeline / comisiones" value={demo || !opportunityCount || !management.pipeline ? "Sin monto verificado" : fmtMoney(management.pipeline)} sub="Sólo oportunidades con comisión estimada registrada." />
+      </div>
+      <Panel style={{ marginTop: 14 }}>
+        <h3 style={{ margin: "0 0 6px", fontSize: 17 }}>Atender primero</h3>
+        {!summary && <p style={muted}>La lectura comercial actual no está disponible; no se asume ausencia de pendientes.</p>}
+        {summary && summary.priorities.length === 0 && <p style={muted}>Sin pendientes verificados dentro de la cobertura reciente. Revisa también los casos por confirmar.</p>}
+        <div style={{ display: "grid", gap: 8 }}>
+          {summary?.priorities.map((row) => <div key={row.contactId} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 10, overflowWrap: "anywhere" }}>
+            <strong>{row.contactName || `Contacto ${row.contactId}`}</strong> · {row.assigneeName || "Responsable no verificado"} · espera {elapsedSince(row.waitingSince)}
+            <div style={muted}>Evidencia: último entrante {fmtDateTimeShort(row.lastInboundAt)} sin respuesta posterior observada. Interés, propiedad y etapa: no verificados.</div>
+            <div style={muted}>Siguiente acción: {row.nextAction}</div>
+            {row.respondDeepLink && <a href={row.respondDeepLink} target="_blank" rel="noopener noreferrer">Revisar en Respond.io</a>}
+          </div>)}
+        </div>
+      </Panel>
+      {summary && <Panel style={{ marginTop: 14 }}>
+        <h3 style={{ margin: "0 0 6px", fontSize: 17 }}>Equipo · atención observada</h3>
+        <p style={muted}>Conteos de conversaciones con lectura reciente; no miden productividad ni incumplimiento. IA y atención humana no se equiparan.</p>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 8 }}>
+          {summary.advisors.map((advisor) => {
+            const structured = (data?.advisorRows || []).find((row) => row.id === advisor.id);
+            return <div key={advisor.id} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 10 }}>
+              <strong>{advisor.name}</strong><div style={muted}>{advisor.active} abiertas · {advisor.pending} pendientes verificados · {advisor.attended} con respuesta humana verificada · {advisor.review} por revisar</div>
+              <div style={muted}>InmoAdmin: {structured?.citasEffective == null ? "citas sin dato comparable" : `${structured.citasEffective} citas realizadas`} · {structured?.summary?.overdueActions == null ? "seguimientos sin dato" : `${structured.summary.overdueActions} seguimientos vencidos`}</div>
+            </div>;
+          })}
+        </div>
+      </Panel>}
+    </section>
   );
 }
 
@@ -430,6 +478,8 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
   const [respondSyncProgress, setRespondSyncProgress] = useState(null);
   const [liveCommercial, setLiveCommercial] = useState(null);
   const [liveLimit, setLiveLimit] = useState(100);
+  const [liveStatusFilter, setLiveStatusFilter] = useState("todos");
+  const [liveAdvisorFilter, setLiveAdvisorFilter] = useState("todos");
   const lastDirectReadAt = useRef(0);
   const [highlightedIntervention, setHighlightedIntervention] = useState(null);
 
@@ -473,6 +523,11 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
     && profile?.role_id === "admin"
     && data?.capabilities?.respondIncrementalWorkerEnabled === true;
   const canRunRespondFullReconciliation = false;
+  const liveSummary = useMemo(() => executiveLiveSummary(liveCommercial), [liveCommercial]);
+  const visibleLiveContacts = useMemo(() => (liveCommercial?.contacts || []).filter((row) =>
+    (liveStatusFilter === "todos" || row.status === liveStatusFilter)
+    && (liveAdvisorFilter === "todos" || (row.assigneeId || "__unassigned") === liveAdvisorFilter)
+  ), [liveCommercial, liveStatusFilter, liveAdvisorFilter]);
 
   const loadData = useCallback(async ({ silent = false, accessToken = session?.access_token } = {}) => {
     if (isVisualDemo) return;
@@ -839,7 +894,9 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
             </Panel>
           ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime} livePanelActive={isManagerView && profile?.role_id === "admin"}/>}
 
-          {isManagerView && profile?.role_id === "admin" && liveCommercial && <Panel style={{ marginBottom: 16 }}>
+          {isManagerView && profile?.role_id === "admin" && <ExecutiveLiveDashboard live={liveCommercial} summary={liveSummary} data={data} demo={isVisualDemo} />}
+
+          {isManagerView && profile?.role_id === "admin" && liveCommercial && <details style={{ marginBottom: 16 }}><summary style={{ cursor: "pointer", fontWeight: 900, padding: "10px 0" }}>Explorar conversaciones · filtros y detalle</summary><Panel>
             <h2 style={{ ...h2, fontSize: 20 }}>Conversaciones actuales · Ventas y Rentas</h2>
             <p style={muted}>Actualización en servidor cada cinco minutos, por lotes. Los mensajes se muestran sólo por fecha y dirección; abre Respond.io para leer su contenido. Ninguna señal implica incumplimiento por sí sola.</p>
             {!liveCommercial.ok ? <p role="status">{liveCommercial.error}</p> : <>
@@ -849,8 +906,16 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
               </p>
               {liveCommercial.lastRun?.status === "failed" && <p role="status" style={{ color: brand.red }}>El último lote falló. Los registros antiguos se marcan como datos insuficientes; esto no significa cero actividad.</p>}
               {!liveCommercial.total && <p role="status">Aún no hay una lectura comercial completa. Esto no equivale a cero conversaciones activas.</p>}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "10px 0" }}>
+                <label>Estado <select value={liveStatusFilter} onChange={(event) => { setLiveStatusFilter(event.target.value); setLiveLimit(100); }} style={{ ...inputStyle, width: "auto" }}>
+                  <option value="todos">Todos</option><option value="atencion_pendiente_verificada">Pendiente verificado</option><option value="requiere_revision">Por revisar</option><option value="datos_insuficientes">Datos insuficientes</option><option value="resuelto">Atendido</option>
+                </select></label>
+                <label>Responsable <select value={liveAdvisorFilter} onChange={(event) => { setLiveAdvisorFilter(event.target.value); setLiveLimit(100); }} style={{ ...inputStyle, width: "auto" }}>
+                  <option value="todos">Todos</option>{liveSummary?.advisors.map((advisor) => <option key={advisor.id} value={advisor.id}>{advisor.name}</option>)}
+                </select></label>
+              </div>
               <div style={{ display: "grid", gap: 10 }}>
-                {liveCommercial.contacts.slice(0, liveLimit).map((contact) => <div key={contact.contactId} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 12 }}>
+                {visibleLiveContacts.slice(0, liveLimit).map((contact) => <div key={contact.contactId} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 12 }}>
                   <strong>{contact.contactName || `Contacto ${contact.contactId}`}</strong> · {contact.assigneeName || "Responsable no verificado"}
                   <div style={muted}>ID {contact.contactId} · Último mensaje {contact.lastMessageDirection || "desconocido"} {contact.lastMessageAt ? `(${fmtDateTimeShort(contact.lastMessageAt)})` : "(sin fecha verificable)"} · Lectura: {fmtDateTimeShort(contact.checkedAt)}</div>
                   {contact.waitingSince && <div style={muted}>Tiempo desde el último entrante sin respuesta posterior observada: {elapsedSince(contact.waitingSince)}</div>}
@@ -860,19 +925,19 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
                   {contact.respondDeepLink && <a href={contact.respondDeepLink} target="_blank" rel="noopener noreferrer">Abrir conversación en Respond.io</a>}
                 </div>)}
               </div>
-              {liveCommercial.contacts.length > liveLimit && <button style={{ ...secondaryButtonStyle, marginTop: 12 }} onClick={() => setLiveLimit((current) => current + 100)}>Mostrar 100 más</button>}
+              {visibleLiveContacts.length > liveLimit && <button style={{ ...secondaryButtonStyle, marginTop: 12 }} onClick={() => setLiveLimit((current) => current + 100)}>Mostrar 100 más</button>}
             </>}
-          </Panel>}
+          </Panel></details>}
 
           {error && <Panel style={{ borderColor: "#fecaca", color: "#991b1b", marginBottom: 16 }}>{error}</Panel>}
           {syncNotice && <Panel style={{ borderColor: "#fde68a", background: "#fffbeb", color: "#92400e", marginBottom: 16 }}>{syncNotice}</Panel>}
           {respondSyncProgress && <RespondSyncProgress result={respondSyncProgress} />}
           {loading && <Panel style={{ marginBottom: 16 }}>Actualizando datos...</Panel>}
-          <EmptyModuleNotice data={data} />
+          <EmptyModuleNotice data={data} liveSummary={liveSummary} />
 
           <Panel style={{ marginBottom: 16 }}>
-            <h2 style={{ ...h2, fontSize: 21 }}>Prioridades comerciales accionables</h2>
-            <p style={muted}>Un riesgo comercial no implica incumplimiento. La revisión gerencial requiere evidencia adicional; los demás casos permanecen con el asesor.</p>
+            <h2 style={{ ...h2, fontSize: 21 }}>Acciones registradas en el Centro de Trabajo</h2>
+            <p style={muted}>Estos conteos provienen de seguimientos y oportunidades estructurados; no incluyen automáticamente los pendientes observados en Respond.io que aparecen arriba. Un riesgo comercial no implica incumplimiento.</p>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 210px), 1fr))", gap: 10, marginTop: 14 }}>
               {[
                 ["gerencia", "Revisión gerencial", "Acción formal vencida y riesgo documentado"],
@@ -880,7 +945,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
                 ["asesor", "Seguimiento del asesor", "Atención ordinaria o evidencia por verificar"],
               ].map(([key, label, description]) => (
                 <button key={key} onClick={() => setFilter(key)} style={{ ...secondaryButtonStyle, textAlign: "left", whiteSpace: "normal", padding: 12, minWidth: 0, borderColor: filter === key ? brand.red : "#e5e7eb" }}>
-                  <strong style={{ display: "block", fontSize: 20, color: "#111827" }}>{attentionCounts[key]}</strong>
+                  <strong style={{ display: "block", fontSize: 20, color: "#111827" }}>{!data?.dataCoverage?.opportunities && !data?.dataCoverage?.respondSnapshots && !visibleItems.length ? "Sin registro" : attentionCounts[key]}</strong>
                   <strong style={{ display: "block" }}>{label}</strong>
                   <span style={{ display: "block", fontSize: 11, lineHeight: 1.4, marginTop: 4, color: "#6b7280" }}>{description}</span>
                 </button>
@@ -922,9 +987,9 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
                   sub={management.closureCoverage?.pendingClassification ? `${management.closureCoverage.pendingClassification} cierre(s) del periodo atribuido(s) por vendedor textual pendiente(s) de estructurar.` : "Comisión nueva cerrada con asesor estructurado."}
                   strong={!!(management.closureCoverage?.structuredNew || management.closureCoverage?.textMatchedAdvisor)}
                 />
-                <Card label="Pipeline comisión estimada" value={metric(management.pipeline, fmtMoney)} sub="Comisión estimada en oportunidades abiertas." />
+                <Card label="Pipeline comisión estimada" value={!data?.dataCoverage?.opportunities ? "Sin dato verificable" : metric(management.pipeline, fmtMoney)} sub="Comisión estimada sólo en oportunidades registradas." />
                 <Card label="Citas efectivas acumuladas" value={isVisualDemo || management.citasEquipo == null || management.citasRequeridasAcumuladas == null ? "Sin dato vigente" : `${management.citasEquipo} de ${management.citasRequeridasAcumuladas}`} sub="Realizadas vs requeridas acumuladas." />
-                <Card label="Clientes esperando respuesta" value={metric(management.clientesEsperandoRespuesta)} sub="Sin cobertura vigente no equivale a cero actividad." />
+                <Card label="Clientes esperando respuesta" value={liveSummary ? liveSummary.pending : metric(management.clientesEsperandoRespuesta)} sub={liveSummary ? "Pendientes verificados en conversaciones con lectura reciente." : "Sin cobertura vigente no equivale a cero actividad."} />
               </div>
             </section>
           )}
@@ -934,7 +999,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
               <h2 style={{ ...h2, marginBottom: 10 }}>Indicadores operativos</h2>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
                 <Card label="Citas de hoy" value={isVisualDemo || management.citasHoy == null || management.citasRequeridasHoy == null ? "Sin dato vigente" : `${management.citasHoy} de ${management.citasRequeridasHoy}`} sub="Agendadas vs requeridas hoy." />
-                <Card label="Conversaciones abiertas" value={metric(management.conversacionesAbiertas)} sub="Sin cobertura vigente no equivale a cero actividad." />
+                <Card label="Conversaciones abiertas" value={liveSummary ? liveSummary.observed : metric(management.conversacionesAbiertas)} sub={liveSummary ? "Observadas en la lectura directa; no todas calificadas." : "Sin cobertura vigente no equivale a cero actividad."} />
                 <Card label="Seguimientos vencidos" value={metric(management.seguimientosVencidos)} strong={!isVisualDemo && management.seguimientosVencidos > 0} />
                 <Card label="Oportunidades en riesgo" value={metric(management.oportunidadesEnRiesgo)} strong={!isVisualDemo && management.oportunidadesEnRiesgo > 0} />
                 <Card label="Intervenciones" value={metric(management.intervencionesPorRegistrar, (value) => `${value} por registrar`)} sub={isVisualDemo ? "Muestra ficticia; sin conexión operativa." : `${management.intervencionesActivas ?? "Sin dato"} activas/en seguimiento.`} />
