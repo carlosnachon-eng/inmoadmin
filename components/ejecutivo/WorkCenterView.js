@@ -358,8 +358,9 @@ function ExecutiveLiveDashboard({ live, summary, data, demo }) {
         <Card label="Conversaciones abiertas observadas" value={demo ? "No conectado" : summary ? summary.observed : "Sin dato vigente"} sub={summary ? `${summary.fresh} con lectura reciente; ${coverage ? "cobertura completa" : "cobertura parcial"}` : "No equivale a cero actividad."} />
         <Card label="Atención pendiente verificada" value={demo ? "No conectado" : summary ? summary.pending : "Sin dato vigente"} sub={summary?.oldestPending ? `La espera más antigua inició hace ${elapsedSince(summary.oldestPending)}` : "Sólo mensajes entrantes sin respuesta posterior observada."} strong={summary?.pending > 0} />
         <Card label="Por revisar / datos insuficientes" value={demo ? "No conectado" : summary ? `${summary.review} / ${summary.insufficient}` : "Sin dato vigente"} sub="No constituyen incumplimiento ni oportunidad calificada." />
-        <Card label="Citas agendadas hoy" value={demo || management.citasHoy == null ? "Sin dato verificable" : management.citasHoy} sub="Registros de InmoAdmin; no inferidas de conversaciones." />
-        <Card label="Visitas solicitadas / realizadas" value={demo || management.citasEquipo == null ? "Sin dato verificable" : `Sin dato / ${management.citasEquipo}`} sub="Solicitudes no estructuradas no se cuentan." />
+        <Card label="Prospectos nuevos calificados" value="Sin dato verificable" sub="Conversación abierta no demuestra alta reciente ni calificación comercial." />
+        <Card label="Visitas solicitadas / agendadas / realizadas" value="Sin dato comparable" sub="Las citas actuales de InmoAdmin no están clasificadas de forma completa por Ventas y Rentas." />
+        <Card label="Ofertas / negociaciones / cierres" value="Sin dato comparable" sub="Requieren etapa y operación comercial estructuradas." />
         <Card label="Oportunidades registradas" value={demo || !opportunityCount ? "Sin registro verificable" : opportunityCount} sub="No equivale al número real de oportunidades comerciales." />
         <Card label="Pipeline / comisiones" value={demo || !opportunityCount || !management.pipeline ? "Sin monto verificado" : fmtMoney(management.pipeline)} sub="Sólo oportunidades con comisión estimada registrada." />
       </div>
@@ -384,7 +385,7 @@ function ExecutiveLiveDashboard({ live, summary, data, demo }) {
             const structured = (data?.advisorRows || []).find((row) => row.id === advisor.id);
             return <div key={advisor.id} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 10 }}>
               <strong>{advisor.name}</strong><div style={muted}>{advisor.active} abiertas · {advisor.pending} pendientes verificados · {advisor.attended} con respuesta humana verificada · {advisor.review} por revisar</div>
-              <div style={muted}>InmoAdmin: {structured?.citasEffective == null ? "citas sin dato comparable" : `${structured.citasEffective} citas realizadas`} · {structured?.summary?.overdueActions == null ? "seguimientos sin dato" : `${structured.summary.overdueActions} seguimientos vencidos`}</div>
+              <div style={muted}>InmoAdmin: {structured?.citasEffective == null ? "citas sin dato comparable" : `${structured.citasEffective} citas totales sin clasificación comercial completa`} · {structured?.summary?.overdueActions == null ? "seguimientos sin dato" : `${structured.summary.overdueActions} seguimientos vencidos registrados`}</div>
             </div>;
           })}
         </div>
