@@ -1,11 +1,11 @@
 import { assertSupabaseEnvironment, authHeaderToken, getAdminSupabase, getServerSupabase } from "../../../lib/ejecutivo/workCenter";
-import { readRespondMessages } from "../../../lib/ejecutivo/respondSync";
+import { fetchRespondContact, readRespondMessages } from "../../../lib/ejecutivo/respondSync";
 import { classifyDirectRead } from "../../../lib/ejecutivo/respondFiveContactPilot.mjs";
 import { LIVE_FRESH_MS, LIVE_MODE, isCurrentLiveSnapshot, seenInCompleteCycle } from "../../../lib/ejecutivo/respondCommercialLive.mjs";
-import { chooseOpportunityEvidence, extractRespondOpportunityContext } from "../../../lib/ejecutivo/respondOpportunityContext.mjs";
+import { chooseOpportunityEvidence, extractRespondOpportunityContext, uniqueClientPhoneCandidate } from "../../../lib/ejecutivo/respondOpportunityContext.mjs";
 
 export const config = { maxDuration: 180 };
-const COLUMNS = "respond_contact_id,respond_conversation_status,respond_record_active,respond_blocked,respond_last_inbound_at,respond_unanswered_since,respond_last_synced_at,atn_servicio,atn_proxima_accion,atn_fecha_proxima_accion,ven_presupuesto_compra,ven_renta_mensual_objetivo,inm_zona,metadata";
+const COLUMNS = "respond_contact_id,mapped_profile_id,respond_conversation_status,respond_record_active,respond_blocked,respond_last_inbound_at,respond_unanswered_since,respond_last_synced_at,atn_servicio,atn_proxima_accion,atn_fecha_proxima_accion,ven_presupuesto_compra,ven_renta_mensual_objetivo,inm_zona,metadata";
 
 async function eligibleSample(admin, now) {
   const cutoff = new Date(now - 7 * 86400_000).toISOString();
@@ -51,30 +51,63 @@ export default async function handler(req, res) {
     const now = Date.now();
     const sample = await eligibleSample(admin, now);
     const ids = sample.map((row) => row.respond_contact_id);
+    const { data: clients, error: clientsError } = await admin.from("clientes")
+      .select("id,nombre,telefono,asesor_id").limit(1000);
+    if (clientsError) throw clientsError;
+    // 1,000 is a hard safety ceiling, not a silent partial index of identities.
+    const clientDirectoryComplete = (clients || []).length < 1000;
     const extracted = [];
     for (const row of sample) {
       try {
-        const { messages, pagesRead } = await readRespondMessages(row.respond_contact_id, 1);
-        extracted.push({ row, pagesRead, context: extractRespondOpportunityContext(messages, now), error: false });
+        const contact = await fetchRespondContact(row.respond_contact_id);
+        const messageRead = await readRespondMessages(row.respond_contact_id, 1);
+        if (String(contact.id) !== String(row.respond_contact_id)) throw new Error("contact_id_mismatch");
+        const candidate = clientDirectoryComplete ? uniqueClientPhoneCandidate(contact, clients) : { status: "directorio_incompleto", client: null };
+        extracted.push({ row, pagesRead: messageRead.pagesRead,
+          context: extractRespondOpportunityContext(messageRead.messages, now), candidate, error: false });
       } catch {
-        extracted.push({ row, pagesRead: 0, context: null, error: true });
+        extracted.push({ row, pagesRead: 0, context: null, candidate: null, error: true });
       }
     }
     const codes = [...new Set(extracted.map((item) => item.context?.propertyCode).filter(Boolean))];
     const [properties, appointments, opportunities] = await Promise.all([
       lookup(admin, "propiedades", "id,public_id,titulo,operacion,precio,moneda,status,colonia,ciudad", "public_id", codes),
-      lookup(admin, "citas", "id,respond_contact_id,propiedad_id,estado,fecha_hora", "respond_contact_id", ids),
-      lookup(admin, "gv_opportunities", "id,respond_contact_id,propiedad_id,stage,operation_type,next_action,next_action_at,updated_at", "respond_contact_id", ids),
+      lookup(admin, "citas", "id,respond_contact_id,cliente_id,propiedad_id,source_opportunity_id,estado,fecha_hora,asesor_id", "respond_contact_id", ids),
+      lookup(admin, "gv_opportunities", "id,respond_contact_id,cliente_id,propiedad_id,asesor_id,cierre_id,stage,operation_type,next_action,next_action_at,updated_at", "respond_contact_id", ids),
     ]);
-    const linkedIds = [...new Set([...appointments, ...opportunities].map((row) => row.propiedad_id).filter(Boolean))];
+    const candidateClientIds = [...new Set(extracted.map((item) => item.candidate?.client?.id).filter(Boolean))];
+    const relatedClientIds = [...new Set([...candidateClientIds,
+      ...appointments.map((item) => item.cliente_id), ...opportunities.map((item) => item.cliente_id)].filter(Boolean))];
+    const [candidateAppointments, candidateOpportunities, followups] = await Promise.all([
+      lookup(admin, "citas", "id,respond_contact_id,cliente_id,propiedad_id,source_opportunity_id,estado,fecha_hora,asesor_id", "cliente_id", relatedClientIds),
+      lookup(admin, "gv_opportunities", "id,respond_contact_id,cliente_id,propiedad_id,asesor_id,cierre_id,stage,operation_type,next_action,next_action_at,updated_at", "cliente_id", relatedClientIds),
+      lookup(admin, "seguimientos_cliente", "id,cliente_id,asesor_id,tipo,created_at", "cliente_id", relatedClientIds),
+    ]);
+    const allAppointments = [...new Map([...appointments, ...candidateAppointments].map((row) => [row.id, row])).values()];
+    const allOpportunities = [...new Map([...opportunities, ...candidateOpportunities].map((row) => [row.id, row])).values()];
+    const linkedIds = [...new Set([...allAppointments, ...allOpportunities].map((row) => row.propiedad_id).filter(Boolean))];
     const linkedProperties = await lookup(admin, "propiedades", "id,public_id,titulo,operacion,precio,moneda,status,colonia,ciudad", "id", linkedIds);
+    const closureIds = [...new Set(allOpportunities.map((row) => row.cierre_id).filter(Boolean))];
+    const closures = await lookup(admin, "cierres", "id,propiedad_id,fecha_cierre,estado,operation_type_structured", "id", closureIds);
+    const closureById = new Map(closures.map((row) => [row.id, row]));
+    const clientById = new Map((clients || []).map((row) => [row.id, row]));
     const propertyByCode = new Map(properties.filter((row) => row.status === "published").map((row) => [row.public_id, row]));
     const appointmentByContact = new Map(appointments.sort((a, b) => String(a.fecha_hora).localeCompare(String(b.fecha_hora))).map((row) => [row.respond_contact_id, row]));
     const opportunityByContact = new Map(opportunities.sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at))).map((row) => [row.respond_contact_id, row]));
     const propertyById = new Map([...properties, ...linkedProperties].filter((row) => row.status === "published").map((row) => [row.id, row]));
-    const contacts = extracted.map(({ row, pagesRead, context, error }) => {
+    const contacts = extracted.map(({ row, pagesRead, context, candidate, error }) => {
       const appointment = appointmentByContact.get(row.respond_contact_id) || null;
       const opportunity = opportunityByContact.get(row.respond_contact_id) || null;
+      const directClientIds = [...new Set([appointment?.cliente_id, opportunity?.cliente_id].filter(Boolean))];
+      const verifiedClient = directClientIds.length === 1 ? clientById.get(directClientIds[0]) || null : null;
+      const clientConflict = directClientIds.length > 1;
+      const candidateClient = !verifiedClient && !clientConflict ? candidate?.client || null : null;
+      const relatedAppointments = verifiedClient ? allAppointments.filter((item) => item.cliente_id === verifiedClient.id) : [];
+      const relatedFollowups = verifiedClient ? followups.filter((item) => item.cliente_id === verifiedClient.id)
+        .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))) : [];
+      const candidateAppointmentCount = candidateClient ? candidateAppointments.filter((item) => item.cliente_id === candidateClient.id).length : 0;
+      const candidateOpportunityCount = candidateClient ? candidateOpportunities.filter((item) => item.cliente_id === candidateClient.id).length : 0;
+      const closure = opportunity?.cierre_id ? closureById.get(opportunity.cierre_id) || null : null;
       const property = propertyByCode.get(context?.propertyCode) || propertyById.get(opportunity?.propiedad_id || appointment?.propiedad_id) || null;
       const evidence = chooseOpportunityEvidence({ snapshot: row, context, property, opportunity, appointment });
       return { contactId: row.respond_contact_id, readAt: new Date(now).toISOString(), sourceUpdatedAt: row.respond_last_synced_at,
@@ -84,10 +117,27 @@ export default async function handler(req, res) {
         propertyCodeUnverified: context?.propertyCode && !property ? context.propertyCode : null,
         zone: evidence.zone, budget: evidence.budget, stage: evidence.stage, nextAction: evidence.nextAction,
         followUpAt: evidence.followUpAt, appointment: appointment ? { id: appointment.id, status: appointment.estado, at: appointment.fecha_hora } : null,
-        opportunity: opportunity ? { id: opportunity.id, stage: opportunity.stage } : null };
+        opportunity: opportunity ? { id: opportunity.id, stage: opportunity.stage, advisorId: opportunity.asesor_id } : null,
+        client: verifiedClient ? { id: verifiedClient.id, name: verifiedClient.nombre, source: "id_en_cita_u_oportunidad", certainty: "registrado" } : null,
+        clientConflict,
+        candidate: candidateClient ? { clientId: candidateClient.id, name: candidateClient.nombre,
+          match: "telefono_exacto_unico_sin_confirmar", appointmentCount: candidateAppointmentCount,
+          opportunityCount: candidateOpportunityCount } : null,
+        candidateStatus: candidate?.status || (error ? "lectura_no_disponible" : "sin_candidato"),
+        relatedAppointments: relatedAppointments.slice(0, 5).map((item) => ({ id: item.id, status: item.estado, at: item.fecha_hora,
+          sameProperty: Boolean(property?.id && item.propiedad_id === property.id), linkedToOpportunity: Boolean(opportunity?.id && item.source_opportunity_id === opportunity.id) })),
+        relatedFollowups: relatedFollowups.slice(0, 5).map((item) => ({ id: item.id, type: item.tipo, at: item.created_at })),
+        closure: closure ? { id: closure.id, status: closure.estado, at: closure.fecha_cierre,
+          source: "cierre_id_en_oportunidad" } : null };
     });
     res.setHeader("Cache-Control", "private, no-store");
-    return res.status(200).json({ ok: true, scope: "muestra_reciente", sampled: contacts.length, maxContacts: 20, readAt: new Date(now).toISOString(), contacts });
+    return res.status(200).json({ ok: true, scope: "muestra_reciente", sampled: contacts.length, maxContacts: 20,
+      verifiedClientLinks: contacts.filter((item) => item.client).length,
+      candidateClientLinks: contacts.filter((item) => item.candidate).length,
+      verifiedAppointments: contacts.filter((item) => item.appointment).length,
+      verifiedOpportunities: contacts.filter((item) => item.opportunity).length,
+      verifiedClosures: contacts.filter((item) => item.closure).length,
+      readAt: new Date(now).toISOString(), contacts });
   } catch (error) {
     console.error("[respond-commercial-context]", error?.code || "context_read_error");
     return res.status(503).json({ ok: false, error: "Contexto comercial no disponible; no implica ausencia de oportunidades." });

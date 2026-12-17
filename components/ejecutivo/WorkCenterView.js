@@ -346,12 +346,49 @@ function EmptyModuleNotice({ data, liveSummary }) {
   );
 }
 
-function ExecutiveLiveDashboard({ live, summary, data, demo, context }) {
+function CommercialChain({ detail, onConfirmLink, onConfirmAppointment }) {
+  const [nextAction, setNextAction] = useState("Revisar interés y acordar siguiente paso");
+  const [followUpAt, setFollowUpAt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const matchableAppointments = (detail.relatedAppointments || []).filter((item) => item.sameProperty && !item.linkedToOpportunity);
+  const confirm = async () => {
+    if (!window.confirm(`¿Confirmas que ${detail.candidate.name} es el mismo cliente del contacto de Respond.io? Se registrará una oportunidad en InmoAdmin, sin enviar mensajes.`)) return;
+    setBusy(true); setMessage("");
+    try { await onConfirmLink(detail, nextAction, followUpAt); setMessage("Relación registrada. Actualizando datos..."); }
+    catch (error) { setMessage(error.message || "No se pudo confirmar la relación."); }
+    finally { setBusy(false); }
+  };
+  return <div style={{ ...muted, borderTop: "1px solid #e5e7eb", marginTop: 8, paddingTop: 8 }}>
+    <strong>Cadena comercial en InmoAdmin:</strong> {detail.client ? <>
+      Cliente <a href={`/clientes/${detail.client.id}`}>{detail.client.name}</a> (vínculo por ID registrado)
+    </> : detail.clientConflict ? "Identidades en conflicto: revisión manual necesaria" : "Cliente no vinculado"}
+    {detail.candidate && !detail.client && <div style={{ color: "#92400e" }}>Candidato, NO confirmado: <a href={`/clientes/${detail.candidate.clientId}`}>{detail.candidate.name}</a> · teléfono exacto único · {detail.candidate.appointmentCount} cita(s) y {detail.candidate.opportunityCount} oportunidad(es) del candidato. Revisa ambos registros antes de confirmar.</div>}
+    <div>Propiedad: {detail.property ? `${detail.property.code} (${detail.property.source.replaceAll("_", " ")})` : "sin ficha enlazada"} → Cita: {detail.appointment ? `${detail.appointment.status || "registrada"} · ${fmtDateTimeShort(detail.appointment.at)}` : detail.relatedAppointments?.length ? `${detail.relatedAppointments.length} cita(s) del cliente; propiedad por comprobar` : "sin cita vinculada"} → Oportunidad: {detail.opportunity ? detail.opportunity.stage : "sin oportunidad registrada"} → Cierre: {detail.closure ? `${detail.closure.status} · ${detail.closure.at || "sin fecha"}` : "sin cierre vinculado"}</div>
+    {detail.client && detail.relatedFollowups?.length > 0 && <div>Seguimientos registrados del cliente: {detail.relatedFollowups.length}; último {fmtDateTimeShort(detail.relatedFollowups[0].at)}. No se atribuyen automáticamente a esta propiedad.</div>}
+    {detail.opportunity && matchableAppointments.length === 1 && onConfirmAppointment && <button type="button" disabled={busy} style={{ ...secondaryButtonStyle, marginTop: 8 }} onClick={async () => {
+      if (!window.confirm("¿Confirmas que esta cita corresponde a la misma oportunidad, cliente y propiedad? No se modificará su fecha ni estado.")) return;
+      setBusy(true); setMessage("");
+      try { await onConfirmAppointment(detail, matchableAppointments[0].id); setMessage("Cita vinculada. Actualizando datos..."); }
+      catch (error) { setMessage(error.message || "No se pudo vincular la cita."); }
+      finally { setBusy(false); }
+    }}>Confirmar vínculo de cita</button>}
+    {matchableAppointments.length > 1 && <div>Varias citas del mismo cliente y propiedad: requiere elegir la correcta; no se vinculan automáticamente.</div>}
+    {detail.candidate && !detail.client && !detail.opportunity && ["compra", "renta"].includes(detail.intent?.value) && detail.candidate.opportunityCount === 0 && onConfirmLink && <div style={{ display: "flex", flexWrap: "wrap", alignItems: "end", gap: 8, marginTop: 8 }}>
+      <label>Próxima acción<br/><input value={nextAction} onChange={(event) => setNextAction(event.target.value)} maxLength={200} style={{ ...inputStyle, width: 260 }} /></label>
+      <label>Fecha (opcional)<br/><input type="date" value={followUpAt} onChange={(event) => setFollowUpAt(event.target.value)} style={{ ...inputStyle, width: 165 }} /></label>
+      <button type="button" onClick={confirm} disabled={busy || nextAction.trim().length < 8} style={secondaryButtonStyle}>{busy ? "Confirmando..." : "Confirmar cliente y registrar oportunidad"}</button>
+    </div>}
+    {message && <div role="status">{message}</div>}
+  </div>;
+}
+
+function ExecutiveLiveDashboard({ live, summary, data, demo, context, onConfirmLink, onConfirmAppointment }) {
   const management = data?.managementSummary || {};
   const opportunityCount = data?.dataCoverage?.opportunities;
   const coverage = Boolean(live?.lastCompleteCycleAt) && summary?.fresh === summary?.observed && !live?.truncated;
   const contextById = new Map((context?.contacts || []).map((row) => [row.contactId, row]));
-  const observedOpportunities = (context?.contacts || []).filter((row) => row.intent || row.property || row.appointment || row.opportunity || row.stage);
+  const observedOpportunities = (context?.contacts || []).filter((row) => row.intent || row.property || row.appointment || row.opportunity || row.stage || row.candidate || row.client);
   const evidenceText = (field) => field ? `${field.value} (${field.source.replaceAll("_", " ")}; ${field.certainty.replaceAll("_", " ")})` : "Sin dato verificable";
   return (
     <section style={{ marginBottom: 16 }} aria-label="Situación comercial actual">
@@ -365,6 +402,8 @@ function ExecutiveLiveDashboard({ live, summary, data, demo, context }) {
         <Card label="Visitas solicitadas / agendadas / realizadas" value="Sin dato comparable" sub="Las citas actuales de InmoAdmin no están clasificadas de forma completa por Ventas y Rentas." />
         <Card label="Ofertas / negociaciones / cierres" value="Sin dato comparable" sub="Requieren etapa y operación comercial estructuradas." />
         <Card label="Oportunidades registradas" value={demo || !opportunityCount ? "Sin registro verificable" : opportunityCount} sub="No equivale al número real de oportunidades comerciales." />
+        <Card label="Relaciones exactas en esta muestra" value={context?.ok ? context.verifiedClientLinks : "Sin dato"} sub={context?.ok ? `${context.verifiedAppointments} con cita · ${context.verifiedOpportunities} con oportunidad · ${context.verifiedClosures} con cierre enlazado` : "No equivale a cero."} />
+        <Card label="Clientes por confirmar" value={context?.ok ? context.candidateClientLinks : "Sin dato"} sub="Sólo coincidencia telefónica exacta y única; requiere confirmación humana." />
         <Card label="Pipeline / comisiones" value={demo || !opportunityCount || !management.pipeline ? "Sin monto verificado" : fmtMoney(management.pipeline)} sub="Sólo oportunidades con comisión estimada registrada." />
       </div>
       <Panel style={{ marginTop: 14 }}>
@@ -392,6 +431,7 @@ function ExecutiveLiveDashboard({ live, summary, data, demo, context }) {
             <div style={muted}>{evidenceText(detail.intent)} · {detail.property ? `${detail.property.code} · ${detail.property.title}` : detail.propertyCodeUnverified ? `Código ${detail.propertyCodeUnverified} sin ficha publicada verificada` : "Propiedad sin vincular"} · {evidenceText(detail.zone)} · {detail.budget ? fmtMoney(detail.budget.value) : "Presupuesto sin dato"}</div>
             <div style={muted}>Etapa: {evidenceText(detail.stage)} · Acción: {evidenceText(detail.nextAction)} · Fecha: {detail.followUpAt ? fmtDateTimeShort(detail.followUpAt) : "sin fecha confirmada"}</div>
             <div style={muted}>{detail.appointment ? `Cita registrada: ${detail.appointment.status || "sin estado"}` : "Sin cita enlazada"} · {detail.opportunity ? `Oportunidad registrada: ${detail.opportunity.stage || "sin etapa"}` : "Sin oportunidad enlazada"} · Cobertura: {detail.coverage.replaceAll("_", " ")}</div>
+            <CommercialChain detail={detail} onConfirmLink={onConfirmLink} onConfirmAppointment={onConfirmAppointment} />
             {row?.respondDeepLink && <a href={row.respondDeepLink} target="_blank" rel="noopener noreferrer">Revisar en Respond.io</a>}
           </div>; })}
         </div>
@@ -609,6 +649,30 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
       if (!silent) setLoading(false);
     }
   }, [isManagerView, isVisualDemo, profile, selectedAdvisor, session?.access_token]);
+
+  const confirmCommercialLink = useCallback(async (detail, nextAction, followUpAt) => {
+    if (!session?.access_token || profile?.role_id !== "admin") throw new Error("Confirmación no autorizada.");
+    const response = await fetch("/api/ejecutivo/respond-commercial-link", {
+      method: "POST", headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ contactId: detail.contactId, clientId: detail.candidate?.clientId, nextAction, followUpAt }),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.error || "No se confirmó la relación.");
+    lastContextReadAt.current = 0;
+    await loadData({ silent: true });
+  }, [loadData, profile?.role_id, session?.access_token]);
+
+  const confirmCommercialAppointment = useCallback(async (detail, appointmentId) => {
+    if (!session?.access_token || profile?.role_id !== "admin") throw new Error("Confirmación no autorizada.");
+    const response = await fetch("/api/ejecutivo/respond-commercial-appointment-link", {
+      method: "POST", headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ contactId: detail.contactId, opportunityId: detail.opportunity?.id, appointmentId }),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.error || "No se vinculó la cita.");
+    lastContextReadAt.current = 0;
+    await loadData({ silent: true });
+  }, [loadData, profile?.role_id, session?.access_token]);
 
   useEffect(() => {
     if (profile) loadData();
@@ -929,7 +993,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
             </Panel>
           ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime} livePanelActive={isManagerView && profile?.role_id === "admin"}/>}
 
-          {isManagerView && profile?.role_id === "admin" && <ExecutiveLiveDashboard live={liveCommercial} summary={liveSummary} data={data} demo={isVisualDemo} context={commercialContext} />}
+          {isManagerView && profile?.role_id === "admin" && <ExecutiveLiveDashboard live={liveCommercial} summary={liveSummary} data={data} demo={isVisualDemo} context={commercialContext} onConfirmLink={isVisualDemo ? null : confirmCommercialLink} onConfirmAppointment={isVisualDemo ? null : confirmCommercialAppointment} />}
 
           {isManagerView && profile?.role_id === "admin" && liveCommercial && <details style={{ marginBottom: 16 }}><summary style={{ cursor: "pointer", fontWeight: 900, padding: "10px 0" }}>Explorar conversaciones · filtros y detalle</summary><Panel>
             <h2 style={{ ...h2, fontSize: 20 }}>Conversaciones actuales · Ventas y Rentas</h2>
