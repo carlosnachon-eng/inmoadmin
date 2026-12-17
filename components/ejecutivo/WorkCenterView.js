@@ -346,10 +346,13 @@ function EmptyModuleNotice({ data, liveSummary }) {
   );
 }
 
-function ExecutiveLiveDashboard({ live, summary, data, demo }) {
+function ExecutiveLiveDashboard({ live, summary, data, demo, context }) {
   const management = data?.managementSummary || {};
   const opportunityCount = data?.dataCoverage?.opportunities;
   const coverage = Boolean(live?.lastCompleteCycleAt) && summary?.fresh === summary?.observed && !live?.truncated;
+  const contextById = new Map((context?.contacts || []).map((row) => [row.contactId, row]));
+  const observedOpportunities = (context?.contacts || []).filter((row) => row.intent || row.property || row.appointment || row.opportunity || row.stage);
+  const evidenceText = (field) => field ? `${field.value} (${field.source.replaceAll("_", " ")}; ${field.certainty.replaceAll("_", " ")})` : "Sin dato verificable";
   return (
     <section style={{ marginBottom: 16 }} aria-label="Situación comercial actual">
       <h2 style={{ ...h2, fontSize: 21 }}>Situación comercial · Ventas y Rentas</h2>
@@ -369,12 +372,28 @@ function ExecutiveLiveDashboard({ live, summary, data, demo }) {
         {!summary && <p style={muted}>La lectura comercial actual no está disponible; no se asume ausencia de pendientes.</p>}
         {summary && summary.priorities.length === 0 && <p style={muted}>Sin pendientes verificados dentro de la cobertura reciente. Revisa también los casos por confirmar.</p>}
         <div style={{ display: "grid", gap: 8 }}>
-          {summary?.priorities.map((row) => <div key={row.contactId} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 10, overflowWrap: "anywhere" }}>
+          {summary?.priorities.map((row) => { const detail = contextById.get(row.contactId); return <div key={row.contactId} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 10, overflowWrap: "anywhere" }}>
             <strong>{row.contactName || `Contacto ${row.contactId}`}</strong> · {row.assigneeName || "Responsable no verificado"} · espera {elapsedSince(row.waitingSince)}
-            <div style={muted}>Evidencia: último entrante {fmtDateTimeShort(row.lastInboundAt)} sin respuesta posterior observada. Interés, propiedad y etapa: no verificados.</div>
-            <div style={muted}>Siguiente acción: {row.nextAction}</div>
+            <div style={muted}>Evidencia: último entrante {fmtDateTimeShort(row.lastInboundAt)} sin respuesta posterior observada.</div>
+            {detail && <div style={muted}>Interés: {evidenceText(detail.intent)} · Propiedad: {detail.property ? `${detail.property.code} · ${detail.property.title} (${detail.property.source.replaceAll("_", " ")})` : "Sin ficha vinculada"} · Zona: {evidenceText(detail.zone)} · Presupuesto: {detail.budget ? `${fmtMoney(detail.budget.value)} (${detail.budget.source.replaceAll("_", " ")})` : "Sin dato"} · Etapa: {evidenceText(detail.stage)}</div>}
+            <div style={muted}>Siguiente acción: {detail?.nextAction ? evidenceText(detail.nextAction) : row.nextAction}{detail?.followUpAt ? ` · Fecha registrada: ${fmtDateTimeShort(detail.followUpAt)}` : " · Sin fecha confirmada"}</div>
             {row.respondDeepLink && <a href={row.respondDeepLink} target="_blank" rel="noopener noreferrer">Revisar en Respond.io</a>}
-          </div>)}
+          </div>; })}
+        </div>
+      </Panel>
+      <Panel style={{ marginTop: 14 }}>
+        <h3 style={{ margin: "0 0 6px", fontSize: 17 }}>Negocios observados · muestra acotada</h3>
+        <p style={muted}>Lectura de hasta 20 conversaciones recientes, incluyendo pendientes verificados. Las menciones del cliente no son oportunidades calificadas ni operaciones. Sin mensajes completos almacenados. Última lectura: {context?.readAt ? fmtDateTimeShort(context.readAt) : "no disponible"}.</p>
+        {!context?.ok && <p style={muted}>Contexto no disponible; no significa cero oportunidades.</p>}
+        {context?.ok && !observedOpportunities.length && <p style={muted}>La muestra no aportó señales comerciales suficientes. No se interpreta como ausencia de negocios.</p>}
+        <div style={{ display: "grid", gap: 8 }}>
+          {observedOpportunities.map((detail) => { const row = live?.contacts?.find((item) => item.contactId === detail.contactId); return <div key={detail.contactId} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 10, overflowWrap: "anywhere" }}>
+            <strong>{row?.contactName || `Contacto ${detail.contactId}`}</strong> · {row?.assigneeName || "Responsable no verificado"} · {row?.status === "atencion_pendiente_verificada" ? "Atención pendiente verificada" : row?.status === "resuelto" ? "Atención observada" : "Estado por confirmar"}
+            <div style={muted}>{evidenceText(detail.intent)} · {detail.property ? `${detail.property.code} · ${detail.property.title}` : detail.propertyCodeUnverified ? `Código ${detail.propertyCodeUnverified} sin ficha publicada verificada` : "Propiedad sin vincular"} · {evidenceText(detail.zone)} · {detail.budget ? fmtMoney(detail.budget.value) : "Presupuesto sin dato"}</div>
+            <div style={muted}>Etapa: {evidenceText(detail.stage)} · Acción: {evidenceText(detail.nextAction)} · Fecha: {detail.followUpAt ? fmtDateTimeShort(detail.followUpAt) : "sin fecha confirmada"}</div>
+            <div style={muted}>{detail.appointment ? `Cita registrada: ${detail.appointment.status || "sin estado"}` : "Sin cita enlazada"} · {detail.opportunity ? `Oportunidad registrada: ${detail.opportunity.stage || "sin etapa"}` : "Sin oportunidad enlazada"} · Cobertura: {detail.coverage.replaceAll("_", " ")}</div>
+            {row?.respondDeepLink && <a href={row.respondDeepLink} target="_blank" rel="noopener noreferrer">Revisar en Respond.io</a>}
+          </div>; })}
         </div>
       </Panel>
       {summary && <Panel style={{ marginTop: 14 }}>
@@ -478,10 +497,12 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
   const [syncNotice, setSyncNotice] = useState(null);
   const [respondSyncProgress, setRespondSyncProgress] = useState(null);
   const [liveCommercial, setLiveCommercial] = useState(null);
+  const [commercialContext, setCommercialContext] = useState(null);
   const [liveLimit, setLiveLimit] = useState(100);
   const [liveStatusFilter, setLiveStatusFilter] = useState("todos");
   const [liveAdvisorFilter, setLiveAdvisorFilter] = useState("todos");
   const lastDirectReadAt = useRef(0);
+  const lastContextReadAt = useRef(0);
   const [highlightedIntervention, setHighlightedIntervention] = useState(null);
 
   useEffect(() => {
@@ -567,6 +588,19 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
           else setLiveCommercial({ ok: false, error: "La lectura comercial actual no está disponible." });
         } catch {
           setLiveCommercial({ ok: false, error: "No se pudo consultar la actualización comercial; no asumas que no hay pendientes." });
+        }
+      }
+      if (isManagerView && profile.role_id === "admin"
+          && (!silent || Date.now() - lastContextReadAt.current >= 15 * 60_000)) {
+        lastContextReadAt.current = Date.now();
+        try {
+          const contextResponse = await fetch("/api/ejecutivo/respond-commercial-context", {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (contextResponse.ok) setCommercialContext(await contextResponse.json());
+          else setCommercialContext({ ok: false });
+        } catch {
+          setCommercialContext({ ok: false });
         }
       }
     } catch (err) {
@@ -895,7 +929,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
             </Panel>
           ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime} livePanelActive={isManagerView && profile?.role_id === "admin"}/>}
 
-          {isManagerView && profile?.role_id === "admin" && <ExecutiveLiveDashboard live={liveCommercial} summary={liveSummary} data={data} demo={isVisualDemo} />}
+          {isManagerView && profile?.role_id === "admin" && <ExecutiveLiveDashboard live={liveCommercial} summary={liveSummary} data={data} demo={isVisualDemo} context={commercialContext} />}
 
           {isManagerView && profile?.role_id === "admin" && liveCommercial && <details style={{ marginBottom: 16 }}><summary style={{ cursor: "pointer", fontWeight: 900, padding: "10px 0" }}>Explorar conversaciones · filtros y detalle</summary><Panel>
             <h2 style={{ ...h2, fontSize: 20 }}>Conversaciones actuales · Ventas y Rentas</h2>
