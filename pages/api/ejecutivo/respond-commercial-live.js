@@ -61,6 +61,7 @@ export default async function handler(req, res) {
       return {
         contactId: row.respond_contact_id,
         contactName: row.metadata?.contact_name || null,
+        assigneeId: assignee?.id || null,
         assigneeName: assignee?.full_name || (row.respond_assignee_email ? "Responsable no verificado" : "Sin asignar"),
         lastMessageDirection,
         lastMessageAt: lastMessageDirection === "entrante" ? lastInbound : lastOutbound,
