@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chooseOpportunityEvidence, extractRespondOpportunityContext } from "../lib/ejecutivo/respondOpportunityContext.mjs";
+import { chooseOpportunityEvidence, commercialLinkKey, extractRespondOpportunityContext, uniqueClientPhoneCandidate } from "../lib/ejecutivo/respondOpportunityContext.mjs";
 
 const now = Date.parse("2026-12-17T18:00:00Z");
 const message = (text, timestamp = "2026-12-17T17:00:00Z", direction = "incoming") => ({ traffic: direction, timestamp, message: { text } });
@@ -34,4 +34,18 @@ test("structured opportunity and appointment win over chat mention", () => {
   assert.equal(evidence.stage.value, "negociacion");
   assert.equal(evidence.stage.source, "oportunidad_inmoadmin");
   assert.equal(evidence.followUpAt, "2026-12-19");
+});
+
+test("only a unique exact Mexican phone yields a client candidate", () => {
+  const contact = { id: "123", phone: "+52 222 123 4567" };
+  assert.equal(uniqueClientPhoneCandidate(contact, [{ id: "a", telefono: "2221234567" }]).client.id, "a");
+  assert.equal(uniqueClientPhoneCandidate(contact, [{ id: "a", telefono: "2221234567" }, { id: "b", telefono: "522221234567" }]).status, "telefono_ambiguo");
+  assert.equal(uniqueClientPhoneCandidate(contact, [{ id: "a", telefono: "2221234568" }]).client, null);
+  assert.equal(uniqueClientPhoneCandidate({ phone: "123" }, [{ id: "a", telefono: "123" }]).client, null);
+});
+
+test("stable link key deduplicates same client and property across contact IDs", () => {
+  assert.equal(commercialLinkKey("client-1", "property-1"), commercialLinkKey("client-1", "property-1"));
+  assert.notEqual(commercialLinkKey("client-1", "property-1"), commercialLinkKey("client-1", "property-2"));
+  assert.equal(commercialLinkKey("client-1"), "commercial_link:client-1:sin_propiedad");
 });
