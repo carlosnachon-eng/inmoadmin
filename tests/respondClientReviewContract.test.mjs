@@ -24,6 +24,12 @@ test("opportunity creation requires previously confirmed identity", () => {
   assert.match(route, /otherOpportunities/);
 });
 
+test("a changed exact phone match is not displayed as a verified identity", () => {
+  const context = source("pages/api/ejecutivo/respond-commercial-context.js");
+  assert.match(context, /const phoneConflict = Boolean\(confirmedClientId/);
+  assert.match(context, /const verifiedClient = !clientConflict/);
+});
+
 test("the bridge exposes neither raw phones nor messages to client roles", () => {
   const migration = source("supabase/migrations/20261218222019_respond_cliente_review_links.sql");
   assert.match(migration, /enable row level security/);
