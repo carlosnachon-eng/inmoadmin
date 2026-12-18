@@ -91,13 +91,15 @@ export default async function handler(req, res) {
       }
     }
     const codes = [...new Set(extracted.map((item) => item.context?.propertyCode).filter(Boolean))];
-    const [properties, appointments, opportunities] = await Promise.all([
+    const [properties, appointments, opportunities, identityReviews] = await Promise.all([
       lookup(admin, "propiedades", "id,public_id,titulo,operacion,precio,moneda,status,colonia,ciudad", "public_id", codes),
       lookup(admin, "citas", "id,respond_contact_id,cliente_id,propiedad_id,source_opportunity_id,estado,fecha_hora,asesor_id", "respond_contact_id", ids),
       lookup(admin, "gv_opportunities", "id,respond_contact_id,cliente_id,propiedad_id,asesor_id,cierre_id,stage,operation_type,next_action,next_action_at,updated_at", "respond_contact_id", ids),
+      lookup(admin, "respond_cliente_review_links", "respond_contact_id,cliente_id,review_status", "respond_contact_id", ids),
     ]);
+    const reviewByContact = new Map(identityReviews.map((item) => [item.respond_contact_id, item]));
     const candidateClientIds = [...new Set(extracted.map((item) => item.candidate?.client?.id).filter(Boolean))];
-    const relatedClientIds = [...new Set([...candidateClientIds,
+    const relatedClientIds = [...new Set([...candidateClientIds, ...identityReviews.filter((item) => item.review_status === "confirmed").map((item) => item.cliente_id),
       ...appointments.map((item) => item.cliente_id), ...opportunities.map((item) => item.cliente_id)].filter(Boolean))];
     const [candidateAppointments, candidateOpportunities, followups] = await Promise.all([
       lookup(admin, "citas", "id,respond_contact_id,cliente_id,propiedad_id,source_opportunity_id,estado,fecha_hora,asesor_id", "cliente_id", relatedClientIds),
@@ -120,10 +122,14 @@ export default async function handler(req, res) {
       const appointment = appointmentByContact.get(row.respond_contact_id) || null;
       const opportunity = opportunityByContact.get(row.respond_contact_id) || null;
       const directClientIds = [...new Set([appointment?.cliente_id, opportunity?.cliente_id].filter(Boolean))];
-      const verifiedClient = directClientIds.length === 1 ? clientById.get(directClientIds[0]) || null : null;
-      const clientConflict = directClientIds.length > 1;
-      const candidateClient = !verifiedClient && !clientConflict ? candidate?.client || null : null;
+      const review = reviewByContact.get(row.respond_contact_id);
+      const confirmedClientId = review?.review_status === "confirmed" ? review.cliente_id : null;
+      const verifiedIds = [...new Set([...directClientIds, confirmedClientId].filter(Boolean))];
+      const verifiedClient = verifiedIds.length === 1 ? clientById.get(verifiedIds[0]) || null : null;
+      const clientConflict = verifiedIds.length > 1;
+      const candidateClient = !verifiedClient && !clientConflict && review?.review_status !== "rejected" ? candidate?.client || null : null;
       const relatedAppointments = verifiedClient ? allAppointments.filter((item) => item.cliente_id === verifiedClient.id) : [];
+      const relatedOpportunities = verifiedClient ? allOpportunities.filter((item) => item.cliente_id === verifiedClient.id) : [];
       const relatedFollowups = verifiedClient ? followups.filter((item) => item.cliente_id === verifiedClient.id)
         .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))) : [];
       const candidateAppointmentCount = candidateClient ? candidateAppointments.filter((item) => item.cliente_id === candidateClient.id).length : 0;
@@ -139,7 +145,7 @@ export default async function handler(req, res) {
         zone: evidence.zone, budget: evidence.budget, stage: evidence.stage, nextAction: evidence.nextAction,
         followUpAt: evidence.followUpAt, appointment: appointment ? { id: appointment.id, status: appointment.estado, at: appointment.fecha_hora } : null,
         opportunity: opportunity ? { id: opportunity.id, stage: opportunity.stage, advisorId: opportunity.asesor_id } : null,
-        client: verifiedClient ? { id: verifiedClient.id, name: verifiedClient.nombre, source: "id_en_cita_u_oportunidad", certainty: "registrado" } : null,
+        client: verifiedClient ? { id: verifiedClient.id, name: verifiedClient.nombre, source: confirmedClientId ? "identidad_confirmada_direccion" : "id_en_cita_u_oportunidad", certainty: "registrado" } : null,
         clientConflict,
         candidate: candidateClient ? { clientId: candidateClient.id, name: candidateClient.nombre,
           match: "telefono_exacto_unico_sin_confirmar", appointmentCount: candidateAppointmentCount,
@@ -147,6 +153,7 @@ export default async function handler(req, res) {
         candidateStatus: candidate?.status || (error ? "lectura_no_disponible" : "sin_candidato"),
         relatedAppointments: relatedAppointments.slice(0, 5).map((item) => ({ id: item.id, status: item.estado, at: item.fecha_hora,
           sameProperty: Boolean(property?.id && item.propiedad_id === property.id), linkedToOpportunity: Boolean(opportunity?.id && item.source_opportunity_id === opportunity.id) })),
+        relatedOpportunities: relatedOpportunities.slice(0, 5).map((item) => ({ id: item.id, stage: item.stage, at: item.updated_at })),
         relatedFollowups: relatedFollowups.slice(0, 5).map((item) => ({ id: item.id, type: item.tipo, at: item.created_at })),
         closure: closure ? { id: closure.id, status: closure.estado, at: closure.fecha_cierre,
           source: "cierre_id_en_oportunidad" } : null };
