@@ -8,6 +8,7 @@ import {
   LIVE_BATCH_SIZE, LIVE_MODE, LIVE_RUN_STALE_MS, assertOpenList,
   liveListBody, livePollingEnabled, liveRunMetadata, liveSnapshot, safeListCursor,
 } from "../../../lib/ejecutivo/respondCommercialLive.mjs";
+import { phoneMatchDiagnostic } from "../../../lib/ejecutivo/respondOpportunityContext.mjs";
 
 export const config = { maxDuration: 240 };
 
@@ -45,7 +46,7 @@ async function readOpenPage(cursor) {
   return { contacts, nextCursor };
 }
 
-async function buildBatch(admin, contacts, profiles) {
+async function buildBatch(admin, contacts, profiles, clients) {
   const ids = contacts.map((contact) => String(contact.id));
   const { data: existing, error } = await admin.from("gv_respond_contact_snapshots")
     .select("*").in("respond_contact_id", ids);
@@ -53,12 +54,14 @@ async function buildBatch(admin, contacts, profiles) {
   const byId = new Map((existing || []).map((row) => [row.respond_contact_id, row]));
   const snapshots = [];
   let excluded = 0;
+  const phoneAudit = clients ? { scope: "sales_relevant_open", compared: 0, statuses: {}, formats: {}, sources: {} } : null;
   for (const listed of contacts) {
     const id = String(listed.id);
     const previous = byId.get(id) || null;
     let snapshot;
+    let contact = null;
     try {
-      const contact = await fetchRespondContact(id);
+      contact = await fetchRespondContact(id);
       if (String(contact.id) !== id) throw new Error("respond_contact_id_mismatch");
       const { messages, pagesRead } = await readRespondMessages(id, 1);
       snapshot = buildRespondSnapshot({ contact, messages, profiles, existingSnapshot: previous,
@@ -69,9 +72,16 @@ async function buildBatch(admin, contacts, profiles) {
       snapshot = buildMissingRespondSnapshot({ respondContactId: id, existingSnapshot: previous });
     }
     if (!snapshot.sales_relevant || snapshot.respond_conversation_status !== "open") excluded += 1;
+    if (phoneAudit && snapshot.sales_relevant && snapshot.respond_conversation_status === "open" && contact) {
+      const diagnostic = phoneMatchDiagnostic(contact, clients);
+      phoneAudit.compared += 1;
+      phoneAudit.statuses[diagnostic.status] = (phoneAudit.statuses[diagnostic.status] || 0) + 1;
+      phoneAudit.formats[diagnostic.format] = (phoneAudit.formats[diagnostic.format] || 0) + 1;
+      phoneAudit.sources[diagnostic.source] = (phoneAudit.sources[diagnostic.source] || 0) + 1;
+    }
     if (snapshot.sales_relevant || previous) snapshots.push(liveSnapshot(snapshot));
   }
-  return { snapshots, excluded };
+  return { snapshots, excluded, phoneAudit };
 }
 
 export default async function handler(req, res) {
@@ -106,7 +116,11 @@ export default async function handler(req, res) {
     const { data: profiles, error: profileError } = await admin.from("profiles")
       .select("id,email,full_name,role_id,active").eq("active", true);
     if (profileError) throw profileError;
-    const { snapshots, excluded } = await buildBatch(admin, contacts, profiles || []);
+    // Read-only, best-effort audit. A failed directory read must not stop the existing sync.
+    const { data: clients, error: clientsError } = await admin.from("clientes")
+      .select("id,telefono").limit(1000);
+    const completeClients = !clientsError && (clients || []).length < 1000 ? clients : null;
+    const { snapshots, excluded, phoneAudit } = await buildBatch(admin, contacts, profiles || [], completeClients);
     if (snapshots.length) {
       const { error } = await admin.from("gv_respond_contact_snapshots")
         .upsert(snapshots, { onConflict: "respond_contact_id" });
@@ -114,6 +128,7 @@ export default async function handler(req, res) {
     }
     const metadata = liveRunMetadata({ cursor, nextCursor, cycleStartedAt, contactsSeen: contacts.length,
       contactsUpdated: snapshots.length, contactsExcluded: excluded });
+    metadata.phone_audit = phoneAudit || { scope: "sales_relevant_open", unavailable: "client_directory_incomplete" };
     const { error: doneError } = await admin.from("gv_respond_sync_runs")
       .update({ status: "completed", finished_at: new Date().toISOString(), current_cursor: nextCursor,
         last_confirmed_cursor: cursor, batch_number: 1, contacts_processed: contacts.length,

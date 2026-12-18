@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chooseOpportunityEvidence, commercialLinkKey, extractRespondOpportunityContext, uniqueClientPhoneCandidate } from "../lib/ejecutivo/respondOpportunityContext.mjs";
+import { chooseOpportunityEvidence, commercialLinkKey, extractRespondOpportunityContext, phoneMatchDiagnostic, uniqueClientPhoneCandidate } from "../lib/ejecutivo/respondOpportunityContext.mjs";
 
 const now = Date.parse("2026-12-17T18:00:00Z");
 const message = (text, timestamp = "2026-12-17T17:00:00Z", direction = "incoming") => ({ traffic: direction, timestamp, message: { text } });
@@ -48,4 +48,15 @@ test("stable link key deduplicates same client and property across contact IDs",
   assert.equal(commercialLinkKey("client-1", "property-1"), commercialLinkKey("client-1", "property-1"));
   assert.notEqual(commercialLinkKey("client-1", "property-1"), commercialLinkKey("client-1", "property-2"));
   assert.equal(commercialLinkKey("client-1"), "commercial_link:client-1:sin_propiedad");
+});
+
+test("phone audit reports only shape and match class, never phone or client data", () => {
+  const clients = [{ id: "a", telefono: "2221234567" }, { id: "b", telefono: "2221234567" }];
+  const ambiguous = phoneMatchDiagnostic({ phone: "+52 222 123 4567" }, clients);
+  assert.deepEqual(ambiguous, { format: "mx_52_10", source: "phone", status: "telefono_ambiguo" });
+  assert.deepEqual(phoneMatchDiagnostic({ phone: "" }, clients), { format: "ausente", source: "ninguna", status: "sin_telefono_comparable" });
+  assert.deepEqual(phoneMatchDiagnostic({ phone: "12345" }, clients), { format: "no_comparable", source: "ninguna", status: "sin_telefono_comparable" });
+  assert.deepEqual(phoneMatchDiagnostic({ identifier: "phone:+5212221234567" }, [{ id: "a", telefono: "2221234567" }]),
+    { format: "mx_521_10", source: "identifier", status: "telefono_exacto_unico" });
+  assert.doesNotMatch(JSON.stringify(ambiguous), /2221234567|\"a\"|\"b\"/);
 });
