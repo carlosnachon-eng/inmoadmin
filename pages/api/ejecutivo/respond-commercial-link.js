@@ -44,13 +44,18 @@ export default async function handler(req, res) {
     if (advisorError) throw advisorError;
     if (!advisor?.active) return res.status(409).json({ ok: false, error: "Falta un asesor vigente para registrar la oportunidad." });
 
-    const [contact, messageRead, clientsResult, directAppointments, directOpportunities] = await Promise.all([
+    const [contact, messageRead, clientsResult, directAppointments, directOpportunities, identityReview] = await Promise.all([
       fetchRespondContact(contactId), readRespondMessages(contactId, 1),
       admin.from("clientes").select("id,telefono,nombre").limit(1000),
       admin.from("citas").select("id,cliente_id").eq("respond_contact_id", contactId).limit(2),
       admin.from("gv_opportunities").select("id,cliente_id").eq("respond_contact_id", contactId).limit(2),
+      admin.from("respond_cliente_review_links").select("cliente_id,review_status")
+        .eq("respond_contact_id", contactId).maybeSingle(),
     ]);
-    for (const result of [clientsResult, directAppointments, directOpportunities]) if (result.error) throw result.error;
+    for (const result of [clientsResult, directAppointments, directOpportunities, identityReview]) if (result.error) throw result.error;
+    if (identityReview.data?.review_status !== "confirmed" || identityReview.data.cliente_id !== clientId) {
+      return res.status(409).json({ ok: false, error: "Primero confirma la identidad por separado en Mi Gerencia." });
+    }
     if (String(contact.id) !== contactId || (clientsResult.data || []).length >= 1000) {
       return res.status(409).json({ ok: false, error: "Identidad o directorio no verificable." });
     }
@@ -96,7 +101,7 @@ export default async function handler(req, res) {
     }).select("id").single();
     if (createError?.code === "23505") return res.status(409).json({ ok: false, error: "La relación ya fue registrada; actualiza Mi Gerencia." });
     if (createError) throw createError;
-    return res.status(201).json({ ok: true, opportunityId: created.id, linked: true });
+    return res.status(201).json({ ok: true, opportunityId: created.id, identityLinkUnchanged: true });
   } catch (error) {
     console.error("[respond-commercial-link]", error?.code || "link_error");
     return res.status(503).json({ ok: false, error: "No se confirmó la relación; vuelve a revisar los datos." });
