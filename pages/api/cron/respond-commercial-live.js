@@ -78,6 +78,8 @@ async function buildBatch(admin, contacts, profiles, clients) {
       phoneAudit.statuses[diagnostic.status] = (phoneAudit.statuses[diagnostic.status] || 0) + 1;
       phoneAudit.formats[diagnostic.format] = (phoneAudit.formats[diagnostic.format] || 0) + 1;
       phoneAudit.sources[diagnostic.source] = (phoneAudit.sources[diagnostic.source] || 0) + 1;
+      // Only the match class is retained; the phone and possible client ID are not.
+      snapshot.metadata = { ...snapshot.metadata, phone_match_status: diagnostic.status };
     }
     if (snapshot.sales_relevant || previous) snapshots.push(liveSnapshot(snapshot));
   }

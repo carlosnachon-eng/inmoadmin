@@ -15,16 +15,37 @@ async function eligibleSample(admin, now) {
   const [pending, recent, cycle] = await Promise.all([
     base().not("respond_unanswered_since", "is", null).order("respond_unanswered_since", { ascending: true }).limit(30),
     base().gte("respond_last_inbound_at", cutoff).order("respond_last_inbound_at", { ascending: false }).limit(30),
-    admin.from("gv_respond_sync_runs").select("metadata").contains("metadata", { mode: LIVE_MODE })
+    admin.from("gv_respond_sync_runs").select("metadata,started_at,finished_at").contains("metadata", { mode: LIVE_MODE })
       .eq("coverage_complete", true).order("finished_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
   if (pending.error || recent.error || cycle.error) throw pending.error || recent.error || cycle.error;
+  const cycleStart = cycle.data?.metadata?.cycle_started_at;
   const current = (row) => isCurrentLiveSnapshot(row, now)
-    && seenInCompleteCycle(row, cycle.data?.metadata?.cycle_started_at);
+    && seenInCompleteCycle(row, cycleStart);
   const verified = (row) => current(row)
     && classifyDirectRead(row, { now, maxSyncedAgeMs: LIVE_FRESH_MS }).status === "atencion_pendiente_verificada";
-  const sample = [...(pending.data || []).filter(verified).slice(0, 16), ...(recent.data || []).filter(current)];
-  return [...new Map(sample.map((row) => [row.respond_contact_id, row])).values()].slice(0, 20);
+  let candidates = [];
+  let globalCandidateCount = null;
+  if (cycleStart && cycle.data?.finished_at && now - Date.parse(cycle.data.finished_at) <= LIVE_FRESH_MS) {
+    const [candidateRead, cycleRuns] = await Promise.all([
+      base().contains("metadata", { phone_match_status: "telefono_exacto_unico" })
+        .gte("respond_last_synced_at", cycleStart).order("respond_last_synced_at", { ascending: false }).limit(20),
+      admin.from("gv_respond_sync_runs").select("metadata")
+        .contains("metadata", { mode: LIVE_MODE }).eq("status", "completed")
+        .gte("started_at", cycleStart).lte("started_at", cycle.data.started_at).limit(30),
+    ]);
+    if (candidateRead.error || cycleRuns.error) throw candidateRead.error || cycleRuns.error;
+    candidates = (candidateRead.data || []).filter(current);
+    const runs = (cycleRuns.data || []).filter((run) => run.metadata?.cycle_started_at === cycleStart);
+    if (runs.length && runs.every((run) => run.metadata?.phone_audit?.statuses)) {
+      globalCandidateCount = runs.reduce((sum, run) => sum + (run.metadata.phone_audit.statuses.telefono_exacto_unico || 0), 0);
+    }
+  }
+  const firstPending = (pending.data || []).filter(verified).slice(0, 10);
+  const pendingIds = new Set(firstPending.map((row) => row.respond_contact_id));
+  const firstCandidates = candidates.filter((row) => !pendingIds.has(row.respond_contact_id)).slice(0, 10);
+  const sample = [...firstPending, ...firstCandidates, ...(recent.data || []).filter(current)];
+  return { sample: [...new Map(sample.map((row) => [row.respond_contact_id, row])).values()].slice(0, 20), globalCandidateCount };
 }
 
 async function lookup(admin, table, columns, field, values) {
@@ -49,7 +70,7 @@ export default async function handler(req, res) {
     if (profileError) throw profileError;
     if (!profile?.active || profile.role_id !== "admin") return res.status(403).json({ ok: false });
     const now = Date.now();
-    const sample = await eligibleSample(admin, now);
+    const { sample, globalCandidateCount } = await eligibleSample(admin, now);
     const ids = sample.map((row) => row.respond_contact_id);
     const { data: clients, error: clientsError } = await admin.from("clientes")
       .select("id,nombre,telefono,asesor_id").limit(1000);
@@ -132,6 +153,7 @@ export default async function handler(req, res) {
     });
     res.setHeader("Cache-Control", "private, no-store");
     return res.status(200).json({ ok: true, scope: "muestra_reciente", sampled: contacts.length, maxContacts: 20,
+      globalCandidateCount,
       verifiedClientLinks: contacts.filter((item) => item.client).length,
       candidateClientLinks: contacts.filter((item) => item.candidate).length,
       verifiedAppointments: contacts.filter((item) => item.appointment).length,

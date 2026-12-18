@@ -403,7 +403,7 @@ function ExecutiveLiveDashboard({ live, summary, data, demo, context, onConfirmL
         <Card label="Ofertas / negociaciones / cierres" value="Sin dato comparable" sub="Requieren etapa y operación comercial estructuradas." />
         <Card label="Oportunidades registradas" value={demo || !opportunityCount ? "Sin registro verificable" : opportunityCount} sub="No equivale al número real de oportunidades comerciales." />
         <Card label="Relaciones exactas en esta muestra" value={context?.ok ? context.verifiedClientLinks : "Sin dato"} sub={context?.ok ? `${context.verifiedAppointments} con cita · ${context.verifiedOpportunities} con oportunidad · ${context.verifiedClosures} con cierre enlazado` : "No equivale a cero."} />
-        <Card label="Clientes por confirmar" value={context?.ok ? context.candidateClientLinks : "Sin dato"} sub="Sólo coincidencia telefónica exacta y única; requiere confirmación humana." />
+        <Card label="Coincidencias exactas por revisar" value={context?.ok ? context.globalCandidateCount ?? "Sin dato" : "Sin dato"} sub={context?.ok ? `${context.candidateClientLinks} visibles en esta muestra de hasta 20; ningún cliente se vincula sin confirmación humana.` : "Sólo coincidencia telefónica exacta y única; requiere confirmación humana."} />
         <Card label="Pipeline / comisiones" value={demo || !opportunityCount || !management.pipeline ? "Sin monto verificado" : fmtMoney(management.pipeline)} sub="Sólo oportunidades con comisión estimada registrada." />
       </div>
       <Panel style={{ marginTop: 14 }}>
@@ -422,7 +422,7 @@ function ExecutiveLiveDashboard({ live, summary, data, demo, context, onConfirmL
       </Panel>
       <Panel style={{ marginTop: 14 }}>
         <h3 style={{ margin: "0 0 6px", fontSize: 17 }}>Negocios observados · muestra acotada</h3>
-        <p style={muted}>Lectura de hasta 20 conversaciones recientes, incluyendo pendientes verificados. Las menciones del cliente no son oportunidades calificadas ni operaciones. Sin mensajes completos almacenados. Última lectura: {context?.readAt ? fmtDateTimeShort(context.readAt) : "no disponible"}.</p>
+        <p style={muted}>Lectura de hasta 20 conversaciones entre pendientes, candidatos por teléfono exacto y recientes. Las coincidencias requieren confirmación; las menciones del cliente no son oportunidades calificadas ni operaciones. Sin mensajes completos almacenados. Última lectura: {context?.readAt ? fmtDateTimeShort(context.readAt) : "no disponible"}.</p>
         {!context?.ok && <p style={muted}>Contexto no disponible; no significa cero oportunidades.</p>}
         {context?.ok && !observedOpportunities.length && <p style={muted}>La muestra no aportó señales comerciales suficientes. No se interpreta como ausencia de negocios.</p>}
         <div style={{ display: "grid", gap: 8 }}>
