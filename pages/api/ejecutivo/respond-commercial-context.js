@@ -125,8 +125,10 @@ export default async function handler(req, res) {
       const review = reviewByContact.get(row.respond_contact_id);
       const confirmedClientId = review?.review_status === "confirmed" ? review.cliente_id : null;
       const verifiedIds = [...new Set([...directClientIds, confirmedClientId].filter(Boolean))];
-      const verifiedClient = verifiedIds.length === 1 ? clientById.get(verifiedIds[0]) || null : null;
-      const clientConflict = verifiedIds.length > 1;
+      const phoneConflict = Boolean(confirmedClientId && candidate?.status === "telefono_exacto_unico"
+        && candidate.client?.id !== confirmedClientId);
+      const clientConflict = verifiedIds.length > 1 || phoneConflict;
+      const verifiedClient = !clientConflict && verifiedIds.length === 1 ? clientById.get(verifiedIds[0]) || null : null;
       const candidateClient = !verifiedClient && !clientConflict && review?.review_status !== "rejected" ? candidate?.client || null : null;
       const relatedAppointments = verifiedClient ? allAppointments.filter((item) => item.cliente_id === verifiedClient.id) : [];
       const relatedOpportunities = verifiedClient ? allOpportunities.filter((item) => item.cliente_id === verifiedClient.id) : [];
