@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import RespondFreshnessNotice from "../RespondFreshnessNotice";
+import CommercialReconnectPilot from "./CommercialReconnectPilot";
 import Head from "next/head";
 import Layout, { brand } from "../Layout";
 import { supabase } from "../../lib/supabase";
@@ -13,6 +14,7 @@ import {
 const publicAppEnv = String(process.env.NEXT_PUBLIC_APP_ENV || "").trim().toLowerCase();
 const isPreviewUi = ["dev", "development", "preview"].includes(publicAppEnv);
 const fase2aEnabled = process.env.NEXT_PUBLIC_FASE_2A_ENABLED === "true";
+const commercialReconnectPilotEnabled = isPreviewUi && process.env.NEXT_PUBLIC_COMMERCIAL_DEMAND_OBSERVATION_PILOT_ENABLED === "true";
 
 const fmtMoney = (value) => new Intl.NumberFormat("es-MX", {
   style: "currency",
@@ -1071,6 +1073,8 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
               <strong>Demostración aislada y de solo lectura.</strong> Los nombres, conversaciones, horarios y resultados son ficticios; no representan prospectos actuales ni desempeño de asesores.
             </Panel>
           ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime} livePanelActive={isManagerView && canUseManager}/>}
+
+          {commercialReconnectPilotEnabled && isManagerView && profile?.role_id === "admin" && !isVisualDemo && <CommercialReconnectPilot key={session.user.id} accessToken={session.access_token} />}
 
           {isManagerView && canUseManager && <ExecutiveLiveDashboard live={liveCommercial} summary={liveSummary} data={data} demo={isVisualDemo} context={commercialContext} review={clientIdentityReview} isDirection={profile?.role_id === "admin"} onConfirmLink={isVisualDemo || profile?.role_id !== "admin" ? null : confirmCommercialLink} onConfirmAppointment={isVisualDemo || profile?.role_id !== "admin" ? null : confirmCommercialAppointment} />}
           {isManagerView && profile?.role_id === "admin" && !isVisualDemo && <ClientIdentityReview review={clientIdentityReview} onDecision={decideClientIdentity} />}
