@@ -3,11 +3,12 @@ import { fetchRespondContact, readRespondMessages } from "../../../lib/ejecutivo
 import { classifyDirectRead } from "../../../lib/ejecutivo/respondFiveContactPilot.mjs";
 import { LIVE_FRESH_MS, LIVE_MODE, isCurrentLiveSnapshot, seenInCompleteCycle } from "../../../lib/ejecutivo/respondCommercialLive.mjs";
 import { chooseOpportunityEvidence, extractRespondOpportunityContext, uniqueClientPhoneCandidate } from "../../../lib/ejecutivo/respondOpportunityContext.mjs";
+import { canReadCurrentCommercialView, isManagerCommercialSnapshot } from "../../../lib/ejecutivo/managerCommercialView.mjs";
 
 export const config = { maxDuration: 180 };
-const COLUMNS = "respond_contact_id,mapped_profile_id,respond_conversation_status,respond_record_active,respond_blocked,respond_last_inbound_at,respond_unanswered_since,respond_last_synced_at,atn_servicio,atn_proxima_accion,atn_fecha_proxima_accion,ven_presupuesto_compra,ven_renta_mensual_objetivo,inm_zona,metadata";
+const COLUMNS = "respond_contact_id,mapped_profile_id,respond_conversation_status,respond_record_active,respond_blocked,respond_last_inbound_at,respond_unanswered_since,respond_last_synced_at,sales_relevant,atn_area,atn_servicio,atn_proxima_accion,atn_fecha_proxima_accion,ven_presupuesto_compra,ven_renta_mensual_objetivo,inm_zona,metadata";
 
-async function eligibleSample(admin, now) {
+async function eligibleSample(admin, now, isDirection) {
   const cutoff = new Date(now - 7 * 86400_000).toISOString();
   const base = () => admin.from("gv_respond_contact_snapshots").select(COLUMNS)
     .contains("metadata", { sync_mode: LIVE_MODE }).eq("sales_relevant", true)
@@ -26,7 +27,7 @@ async function eligibleSample(admin, now) {
     && classifyDirectRead(row, { now, maxSyncedAgeMs: LIVE_FRESH_MS }).status === "atencion_pendiente_verificada";
   let candidates = [];
   let globalCandidateCount = null;
-  if (cycleStart && cycle.data?.finished_at && now - Date.parse(cycle.data.finished_at) <= LIVE_FRESH_MS) {
+  if (isDirection && cycleStart && cycle.data?.finished_at && now - Date.parse(cycle.data.finished_at) <= LIVE_FRESH_MS) {
     const [candidateRead, cycleRuns] = await Promise.all([
       base().contains("metadata", { phone_match_status: "telefono_exacto_unico" })
         .gte("respond_last_synced_at", cycleStart).order("respond_last_synced_at", { ascending: false }).limit(20),
@@ -41,10 +42,11 @@ async function eligibleSample(admin, now) {
       globalCandidateCount = runs.reduce((sum, run) => sum + (run.metadata.phone_audit.statuses.telefono_exacto_unico || 0), 0);
     }
   }
-  const firstPending = (pending.data || []).filter(verified).slice(0, 10);
+  const inScope = (row) => isDirection || isManagerCommercialSnapshot(row);
+  const firstPending = (pending.data || []).filter((row) => verified(row) && inScope(row)).slice(0, 10);
   const pendingIds = new Set(firstPending.map((row) => row.respond_contact_id));
   const firstCandidates = candidates.filter((row) => !pendingIds.has(row.respond_contact_id)).slice(0, 10);
-  const sample = [...firstPending, ...firstCandidates, ...(recent.data || []).filter(current)];
+  const sample = [...firstPending, ...firstCandidates, ...(recent.data || []).filter((row) => current(row) && inScope(row))];
   return { sample: [...new Map(sample.map((row) => [row.respond_contact_id, row])).values()].slice(0, 20), globalCandidateCount };
 }
 
@@ -68,12 +70,13 @@ export default async function handler(req, res) {
     const { data: profile, error: profileError } = await admin.from("profiles")
       .select("role_id,active").eq("id", user.id).maybeSingle();
     if (profileError) throw profileError;
-    if (!profile?.active || profile.role_id !== "admin") return res.status(403).json({ ok: false });
+    if (!canReadCurrentCommercialView(profile)) return res.status(403).json({ ok: false });
+    const isDirection = profile.role_id === "admin";
     const now = Date.now();
-    const { sample, globalCandidateCount } = await eligibleSample(admin, now);
+    const { sample, globalCandidateCount } = await eligibleSample(admin, now, isDirection);
     const ids = sample.map((row) => row.respond_contact_id);
-    const { data: clients, error: clientsError } = await admin.from("clientes")
-      .select("id,nombre,telefono,asesor_id").limit(1000);
+    const { data: clients, error: clientsError } = isDirection ? await admin.from("clientes")
+      .select("id,nombre,telefono,asesor_id").limit(1000) : { data: [], error: null };
     if (clientsError) throw clientsError;
     // 1,000 is a hard safety ceiling, not a silent partial index of identities.
     const clientDirectoryComplete = (clients || []).length < 1000;
@@ -83,7 +86,7 @@ export default async function handler(req, res) {
         const contact = await fetchRespondContact(row.respond_contact_id);
         const messageRead = await readRespondMessages(row.respond_contact_id, 1);
         if (String(contact.id) !== String(row.respond_contact_id)) throw new Error("contact_id_mismatch");
-        const candidate = clientDirectoryComplete ? uniqueClientPhoneCandidate(contact, clients) : { status: "directorio_incompleto", client: null };
+        const candidate = isDirection && clientDirectoryComplete ? uniqueClientPhoneCandidate(contact, clients) : { status: "no_consultado", client: null };
         extracted.push({ row, pagesRead: messageRead.pagesRead,
           context: extractRespondOpportunityContext(messageRead.messages, now), candidate, error: false });
       } catch {
@@ -91,6 +94,27 @@ export default async function handler(req, res) {
       }
     }
     const codes = [...new Set(extracted.map((item) => item.context?.propertyCode).filter(Boolean))];
+    if (!isDirection) {
+      const properties = await lookup(admin, "propiedades", "id,public_id,titulo,status", "public_id", codes);
+      const propertyByCode = new Map(properties.filter((row) => row.status === "published").map((row) => [row.public_id, row]));
+      const contacts = extracted.map(({ row, pagesRead, context, error }) => {
+        const property = propertyByCode.get(context?.propertyCode) || null;
+        const evidence = chooseOpportunityEvidence({ snapshot: row, context, property });
+        return { contactId: row.respond_contact_id, readAt: new Date(now).toISOString(), sourceUpdatedAt: row.respond_last_synced_at,
+          coverage: error ? "lectura_no_disponible" : pagesRead === 1 ? "primera_pagina_reciente" : "sin_mensajes",
+          reviewedMessages: context?.reviewedMessages || 0, observedAt: context?.observedAt || null,
+          intent: evidence.intent, property: property ? { code: property.public_id, title: property.titulo, source: "codigo_en_mensaje" } : null,
+          propertyCodeUnverified: context?.propertyCode && !property ? context.propertyCode : null,
+          zone: evidence.zone, budget: evidence.budget, stage: evidence.stage, nextAction: evidence.nextAction,
+          followUpAt: evidence.followUpAt, appointment: null, opportunity: null, client: null, candidate: null,
+          relatedAppointments: [], relatedOpportunities: [], relatedFollowups: [], closure: null };
+      });
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.status(200).json({ ok: true, scope: "muestra_comercial_sin_identidades", sampled: contacts.length,
+        maxContacts: 20, globalCandidateCount: null, verifiedClientLinks: null, candidateClientLinks: null,
+        verifiedAppointments: null, verifiedOpportunities: null, verifiedClosures: null,
+        readAt: new Date(now).toISOString(), contacts });
+    }
     const [properties, appointments, opportunities, identityReviews] = await Promise.all([
       lookup(admin, "propiedades", "id,public_id,titulo,operacion,precio,moneda,status,colonia,ciudad", "public_id", codes),
       lookup(admin, "citas", "id,respond_contact_id,cliente_id,propiedad_id,source_opportunity_id,estado,fecha_hora,asesor_id", "respond_contact_id", ids),

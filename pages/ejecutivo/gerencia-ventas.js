@@ -4,18 +4,12 @@ import Layout, { brand } from "../../components/Layout";
 import { supabase } from "../../lib/supabase";
 import { SinAcceso } from "../../lib/permisos";
 
-const META_MENSUAL_NUEVA = 380000;
 const META_CITAS_DIARIAS = 2;
 const META_CONVERSION_OPERATIVA = 0.15;
 const ROLES_AUTORIZADOS_GERENCIA_VENTAS = new Set(["admin", "gerente_ventas", "consultora_negocios"]);
 const ROLES_ASESORES = new Set(["asesor"]);
+const EMPTY_DATA = { profiles: [], partners: [], cierres: [], citas: [], clientes: [], seguimientos: [], financialAccess: false, teamDirectory: [] };
 const MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
-const VALIDACION_HISTORICA = {
-  "2026-04": 304450,
-  "2026-05": 101000,
-  "2026-06": 206600,
-  "2026-07": 232750,
-};
 
 // Solucion temporal Fase 1: exclusiones manuales solo para lectura gerencial.
 // No modifica Supabase, accesos, asignacion de leads, KPIs historicos ni workflows.
@@ -215,16 +209,7 @@ export default function GerenciaVentasDashboard() {
   const [error, setError] = useState("");
   const [selectedMonth, setSelectedMonth] = useState(new Date().toLocaleDateString("en-CA", { timeZone: "America/Mexico_City" }).slice(0, 7));
   const [selectedTeam, setSelectedTeam] = useState("");
-  const [data, setData] = useState({
-    profiles: [],
-    partners: [],
-    cierres: [],
-    citas: [],
-    clientes: [],
-    seguimientos: [],
-    cartas: [],
-    teamDirectory: [],
-  });
+  const [data, setData] = useState(EMPTY_DATA);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session: current } }) => {
@@ -236,6 +221,12 @@ export default function GerenciaVentasDashboard() {
   }, []);
 
   useEffect(() => {
+    setProfile(null);
+    setData(EMPTY_DATA);
+    setSelectedTeam("");
+  }, [session?.user?.id]);
+
+  useEffect(() => {
     if (!session?.user?.id) return;
     supabase
       .from("profiles")
@@ -245,7 +236,7 @@ export default function GerenciaVentasDashboard() {
       .then(({ data: perfil }) => setProfile(perfil));
   }, [session?.user?.id]);
 
-  const puedeVer = profile?.active !== false && ROLES_AUTORIZADOS_GERENCIA_VENTAS.has(profile?.role_id);
+  const puedeVer = profile?.id === session?.user?.id && profile?.active !== false && ROLES_AUTORIZADOS_GERENCIA_VENTAS.has(profile?.role_id);
 
   useEffect(() => {
     if (!session || !puedeVer) return;
@@ -255,38 +246,16 @@ export default function GerenciaVentasDashboard() {
   const cargarDatos = async () => {
     setLoading(true);
     setError("");
-    const { year, month, start, end } = getMonthBounds(selectedMonth);
-    const cierreQueryEnd = end < "2026-07-31" ? "2026-07-31" : end;
-    const startDateTime = `${start}T00:00:00-06:00`;
-    const endExclusive = new Date(`${end}T12:00:00-06:00`);
-    endExclusive.setDate(endExclusive.getDate() + 1);
-    const yearStart = `${year}-01-01`;
     try {
-      const [profilesRes, partnersRes, cierresRes, citasRes, clientesRes, seguimientosRes, cartasRes, directoryRes] = await Promise.all([
-        supabase.from("profiles").select("id, email, full_name, role_id, active, participa_kpis, created_at"),
-        supabase.from("partner_users").select("email"),
-        supabase.from("cierres").select("id, anio, mes, propiedad, fecha_cierre, operacion, precio, comision, vendedor, notas, advisor_profile_id").eq('estado', 'activo').gte("fecha_cierre", yearStart).lte("fecha_cierre", cierreQueryEnd),
-        supabase.from("citas").select("id, cliente_id, propiedad_id, asesor_id, fecha_hora, estado, created_at, updated_at").gte("fecha_hora", startDateTime).lt("fecha_hora", endExclusive.toISOString()),
-        supabase.from("clientes").select("id, nombre, etapa_interes, asesor_id, created_at, updated_at"),
-        supabase.from("seguimientos_cliente").select("id, cliente_id, asesor_id, tipo, created_at").gte("created_at", `${start}T00:00:00`),
-        supabase.from("cartas_oferta").select("id, inmueble, precio_oferta, precio_contraoferta, estatus, created_by, created_at, notas").gte("created_at", `${start}T00:00:00`),
-        supabase.from("v_sales_team_directory").select("team_id, team_name, plaza_id, plaza_name, advisor_profile_id, email, full_name, participa_kpis"),
-      ]);
-
-      const firstError = [profilesRes, partnersRes, cierresRes, citasRes, clientesRes, seguimientosRes, cartasRes, directoryRes].find((res) => res.error)?.error;
-      if (firstError) throw firstError;
-
-      setData({
-        profiles: profilesRes.data || [],
-        partners: partnersRes.data || [],
-        cierres: cierresRes.data || [],
-        citas: citasRes.data || [],
-        clientes: clientesRes.data || [],
-        seguimientos: seguimientosRes.data || [],
-        cartas: cartasRes.data || [],
-        teamDirectory: directoryRes.data || [],
+      const response = await fetch(`/api/ejecutivo/gerencia-ventas?month=${encodeURIComponent(selectedMonth)}`, {
+        headers: { Authorization: `Bearer ${session.access_token}` },
       });
-      const visibleTeams = [...new Map((directoryRes.data || []).map((row) => [row.team_id, row])).values()];
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw new Error(result.error || "No se pudo cargar la lectura gerencial.");
+      const { data: { session: currentSession } } = await supabase.auth.getSession();
+      if (currentSession?.user?.id !== session.user.id) return;
+      setData(result);
+      const visibleTeams = [...new Map((result.teamDirectory || []).map((row) => [row.team_id, row])).values()];
       if (!selectedTeam && visibleTeams.length) setSelectedTeam(visibleTeams[0].team_id);
     } catch (err) {
       setError(err?.message || "No se pudo cargar la lectura gerencial.");
@@ -352,7 +321,7 @@ export default function GerenciaVentasDashboard() {
     const citasEfectivas = citasEvaluables.filter((cita) => cita.estado === "efectiva" || cita.estado === "calificada");
     const citasCalificadas = citasEvaluables.filter((cita) => cita.estado === "calificada");
     const requeridasEquipo = asesoresComerciales.length * diasEvaluables * META_CITAS_DIARIAS;
-    const avanceMeta = totalNuevo / META_MENSUAL_NUEVA;
+    const avanceMeta = data.financials?.monthlyGoal ? totalNuevo / data.financials.monthlyGoal : 0;
     const avanceCitas = requeridasEquipo ? citasEfectivas.length / requeridasEquipo : 0;
 
     const seguimientosMes = (data.seguimientos || []).filter((s) => dateKey(s.created_at) >= start && dateKey(s.created_at) <= corte);
@@ -423,7 +392,7 @@ export default function GerenciaVentasDashboard() {
         cierres: cierresAsesor.length,
         comision,
       };
-    }).sort((a, b) => b.comision - a.comision || b.efectivas - a.efectivas || a.nombre.localeCompare(b.nombre));
+    }).sort((a, b) => (data.financialAccess ? b.comision - a.comision : 0) || b.efectivas - a.efectivas || a.nombre.localeCompare(b.nombre));
 
     const cumplimientoAsesores = asesorRows.length
       ? asesorRows.filter((row) => row.cumple).length / asesorRows.length
@@ -440,7 +409,7 @@ export default function GerenciaVentasDashboard() {
       return acc;
     }, {})).sort((a, b) => b.comision - a.comision);
 
-    const historicoValidacion = Object.entries(VALIDACION_HISTORICA).map(([key, esperado]) => {
+    const historicoValidacion = Object.entries(data.financials?.historicValidation || {}).map(([key, esperado]) => {
       const calculado = (data.cierres || [])
         .filter((c) => `${c.anio}-${String(c.mes).padStart(2, "0")}` === key)
         .filter((c) => !esRenovacionTemporal(c))
@@ -527,7 +496,7 @@ export default function GerenciaVentasDashboard() {
                   return <option key={key} value={key}>{MESES[month - 1]} {key.slice(0, 4)}</option>;
                 })}
               </select>
-              <Badge tone={saludTone}>Salud preliminar: {lectura.salud.label}</Badge>
+              {data.financialAccess && <Badge tone={saludTone}>Salud preliminar: {lectura.salud.label}</Badge>}
             </div>
           </header>
 
@@ -535,9 +504,9 @@ export default function GerenciaVentasDashboard() {
           {loading && <div style={{ ...styles.section, marginBottom: 18 }}>Actualizando lectura...</div>}
 
           <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14, marginBottom: 18 }}>
-            <Card label="Meta mensual nueva" value={fmtMoney(META_MENSUAL_NUEVA)} sub="Renovaciones fuera de la meta." />
-            <Card label="Cerrado nuevo" value={fmtMoney(lectura.totalNuevo)} sub={`${pct(lectura.totalNuevo, META_MENSUAL_NUEVA)} de cumplimiento al corte ${lectura.corte}.`} tone={lectura.avanceMeta >= 1 ? "green" : lectura.avanceMeta >= 0.65 ? "yellow" : "red"} />
-            <Card label="Renovaciones separadas" value={fmtMoney(lectura.totalRenovaciones)} sub={`${lectura.renovaciones.length} cierre(s) clasificados temporalmente por nombre Renov*.`} />
+            {data.financialAccess && <Card label="Meta mensual nueva" value={fmtMoney(data.financials?.monthlyGoal)} sub="Renovaciones fuera de la meta." />}
+            {data.financialAccess && <Card label="Cerrado nuevo" value={fmtMoney(lectura.totalNuevo)} sub={`${pct(lectura.totalNuevo, data.financials?.monthlyGoal)} de cumplimiento al corte ${lectura.corte}.`} tone={lectura.avanceMeta >= 1 ? "green" : lectura.avanceMeta >= 0.65 ? "yellow" : "red"} />}
+            {data.financialAccess && <Card label="Renovaciones separadas" value={fmtMoney(lectura.totalRenovaciones)} sub={`${lectura.renovaciones.length} cierre(s) clasificados temporalmente por nombre Renov*.`} />}
             <Card label="Citas efectivas" value={`${lectura.citasEfectivas} / ${lectura.requeridasEquipo}`} sub={`${pct(lectura.citasEfectivas, lectura.requeridasEquipo)} del requerido acumulado.`} tone={lectura.citasEfectivas >= lectura.requeridasEquipo ? "green" : lectura.citasEfectivas >= lectura.requeridasEquipo * 0.65 ? "yellow" : "red"} />
             <Card label="Asesores cumpliendo" value={`${Math.round(lectura.cumplimientoAsesores * lectura.asesorRows.length)} / ${lectura.asesorRows.length}`} sub={`${lectura.asesoresExcluidos.length} exclusion(es) temporales Fase 1.`} tone={lectura.cumplimientoAsesores >= 0.9 ? "green" : lectura.cumplimientoAsesores >= 0.65 ? "yellow" : "red"} />
             <Card label="Conversión operativa" value={lectura.citasCalificadas ? pct(lectura.cierresNuevos.length, lectura.citasCalificadas) : "n/d"} sub={`Cierres nuevos / citas calificadas del periodo. Referencia: ${Math.round(META_CONVERSION_OPERATIVA * 100)}%.`} />
@@ -564,7 +533,7 @@ export default function GerenciaVentasDashboard() {
                       <th style={styles.th}>Seg.</th>
                       <th style={styles.th}>Sin actividad</th>
                       <th style={styles.th}>Cierres</th>
-                      <th style={styles.th}>Comisión</th>
+                      {data.financialAccess && <th style={styles.th}>Comisión</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -580,7 +549,7 @@ export default function GerenciaVentasDashboard() {
                         <td style={styles.td}>{row.seguimientos}</td>
                         <td style={styles.td}>{row.riesgo} / {row.clientesActivos}</td>
                         <td style={styles.td}>{row.cierres}</td>
-                        <td style={styles.td}><strong>{fmtMoney(row.comision)}</strong></td>
+                        {data.financialAccess && <td style={styles.td}><strong>{fmtMoney(row.comision)}</strong></td>}
                       </tr>
                     ))}
                   </tbody>
@@ -589,11 +558,11 @@ export default function GerenciaVentasDashboard() {
             </div>
 
             <aside style={{ ...styles.section, display: "flex", flexDirection: "column", gap: 14 }}>
-              <div>
+              {data.financialAccess && <div>
                 <h2 style={styles.h2}>Salud Comercial Preliminar</h2>
                 <div style={{ marginTop: 12 }}><Badge tone={saludTone}>{lectura.salud.label}</Badge></div>
                 <p style={{ margin: "10px 0 0", color: "#6b7280", fontSize: 13, lineHeight: 1.55 }}>{lectura.salud.text}</p>
-              </div>
+              </div>}
               <div style={{ borderTop: "1px solid #f3f4f6", paddingTop: 12 }}>
                 <p style={{ margin: 0, color: "#6b7280", fontSize: 12, fontWeight: 800, textTransform: "uppercase" }}>Capacidad comercial</p>
                 <p style={{ margin: "8px 0 0", fontSize: 24, fontWeight: 900, color: "#111827" }}>{lectura.asesoresComerciales.length} / {lectura.asesoresComercialesTotales.length} evaluables</p>
@@ -623,7 +592,7 @@ export default function GerenciaVentasDashboard() {
             </aside>
           </section>
 
-          <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 16, marginBottom: 18 }}>
+          {data.financialAccess && <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 16, marginBottom: 18 }}>
             <div style={styles.section}>
               <h2 style={styles.h2}>Producción nueva por vendedor</h2>
               <div style={{ overflowX: "auto", marginTop: 10 }}>
@@ -674,7 +643,7 @@ export default function GerenciaVentasDashboard() {
                 </tbody>
               </table>
             </div>
-          </section>
+          </section>}
         </div>
       </main>
     </Layout>

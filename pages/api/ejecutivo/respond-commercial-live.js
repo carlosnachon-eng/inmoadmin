@@ -1,8 +1,9 @@
 import { assertSupabaseEnvironment, authHeaderToken, getAdminSupabase, getServerSupabase, respondInboxLink } from "../../../lib/ejecutivo/workCenter";
 import { classifyDirectRead } from "../../../lib/ejecutivo/respondFiveContactPilot.mjs";
 import { LIVE_FRESH_MS, LIVE_MODE, isCurrentLiveSnapshot, seenInCompleteCycle } from "../../../lib/ejecutivo/respondCommercialLive.mjs";
+import { canReadCurrentCommercialView, isManagerCommercialSnapshot } from "../../../lib/ejecutivo/managerCommercialView.mjs";
 
-const COLUMNS = "respond_contact_id,mapped_profile_id,respond_assignee_email,respond_conversation_status,respond_last_inbound_at,respond_last_outbound_at,respond_last_human_outbound_at,respond_unanswered_since,respond_last_synced_at,respond_record_active,respond_blocked,atn_area,atn_servicio,atn_proxima_accion,metadata";
+const COLUMNS = "respond_contact_id,mapped_profile_id,respond_assignee_email,respond_conversation_status,respond_last_inbound_at,respond_last_outbound_at,respond_last_human_outbound_at,respond_unanswered_since,respond_last_synced_at,respond_record_active,respond_blocked,sales_relevant,atn_area,atn_servicio,atn_proxima_accion,metadata";
 
 async function allLiveRows(admin) {
   const rows = [];
@@ -37,7 +38,8 @@ export default async function handler(req, res) {
     const { data: profile, error: profileError } = await admin.from("profiles")
       .select("id,role_id,active").eq("id", user.id).maybeSingle();
     if (profileError) throw profileError;
-    if (!profile?.active || profile.role_id !== "admin") return res.status(403).json({ ok: false });
+    if (!canReadCurrentCommercialView(profile)) return res.status(403).json({ ok: false });
+    const isDirection = profile.role_id === "admin";
     const [live, profilesResult, runsResult, cycleResult] = await Promise.all([
       allLiveRows(admin),
       admin.from("profiles").select("id,full_name,email,role_id,active").eq("active", true),
@@ -50,7 +52,8 @@ export default async function handler(req, res) {
     if (profilesResult.error || runsResult.error || cycleResult.error) throw profilesResult.error || runsResult.error || cycleResult.error;
     const profiles = new Map((profilesResult.data || []).map((row) => [row.id, row]));
     const now = Date.now();
-    const contacts = live.rows.filter((row) => seenInCompleteCycle(row, cycleResult.data?.metadata?.cycle_started_at)).map((row) => {
+    const contacts = live.rows.filter((row) => seenInCompleteCycle(row, cycleResult.data?.metadata?.cycle_started_at)
+      && (isDirection || isManagerCommercialSnapshot(row))).map((row) => {
       const signal = classifyDirectRead(row, { now, maxSyncedAgeMs: LIVE_FRESH_MS });
       const lastInbound = row.respond_last_inbound_at || null;
       const lastOutbound = row.respond_last_outbound_at || null;
@@ -82,7 +85,10 @@ export default async function handler(req, res) {
       || String(b.lastMessageAt || "").localeCompare(String(a.lastMessageAt || "")));
     res.setHeader("Cache-Control", "private, no-store");
     return res.status(200).json({ ok: true, mode: LIVE_MODE,
-      lastRun: runsResult.data || null, lastCompleteCycleAt: cycleResult.data?.finished_at || null,
+      lastCompleteCycleAt: cycleResult.data?.finished_at || null,
+      lastRun: isDirection ? runsResult.data || null : runsResult.data ? {
+        status: runsResult.data.status, started_at: runsResult.data.started_at, finished_at: runsResult.data.finished_at,
+      } : null,
       total: contacts.length, fresh: contacts.filter((row) => isCurrentLiveSnapshot({ metadata: { sync_mode: LIVE_MODE }, respond_last_synced_at: row.checkedAt }, now)).length,
       truncated: live.truncated, contacts });
   } catch (error) {
