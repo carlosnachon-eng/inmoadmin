@@ -57,3 +57,26 @@ completos a tablas o logs.
 - Recalcular coincidencias al publicar/cambiar estado de una propiedad.
 - Exponer demanda insatisfecha y acciones sugeridas en Mi Gerencia conservando
   los permisos actuales de Dirección/Gerencia y sin mandar mensajes.
+
+## Incremento de reconexión comercial (DEV)
+La sección Reconexión comercial de Mi Gerencia se muestra sólo para Dirección,
+en DEV/PREVIEW, con `NEXT_PUBLIC_COMMERCIAL_DEMAND_OBSERVATION_PILOT_ENABLED=true`.
+La API exige además `COMMERCIAL_DEMAND_OBSERVATION_PILOT_ENABLED=true`,
+`SUPABASE_ENVIRONMENT=dev` y `VERCEL_ENV=preview|development`, y valida sesión
+y perfil. `COMMERCIAL_DEMAND_RESPOND_WORKSPACE_ID` configura enlaces directos;
+si falta, no se inventa un destino. No se habilitan esas variables automáticamente.
+La lectura se realiza bajo demanda (hasta diez contactos por página); no hay
+cron ni almacenamiento nuevo, ni envíos, reasignaciones o cambios en Respond.io.
+Se generan textos conservadores para visitas, coincidencias publicadas no
+compartidas en la página leída, aclaración de criterios o reconexión después
+de 24 horas desde una salida. Se bloquean borradores por salida reciente,
+evidencia inconsistente/antigua, opt-out detectado o casos no comerciales.
+No se ofrecen propiedades de coincidencias pendientes de verificación. La
+ventana parcial no certifica el historial completo ni preferencias de contacto;
+el usuario comprueba conversación, canal y disponibilidad antes de enviar.
+El botón de copiar exige una lectura de los últimos cinco minutos. No marca
+la oportunidad como atendida ni genera un envío. El módulo sigue dejando fuera
+contactos no clasificados comercialmente; no se mide cobertura global.
+Pruebas: `node --test tests/commercialDemandObservation.test.mjs tests/commercialReconnect.test.mjs`.
+Pendientes: build completo, sesión DEV autenticada, validación visual y
+comparación de casos reales antes de cualquier propuesta de activación.
