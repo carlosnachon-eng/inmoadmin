@@ -94,3 +94,17 @@ test("conversación abierta sin evidencia actual tampoco reutiliza outbound hist
 test("el límite de lectura de mensajes continúa en 50", () => {
   assert.equal(RESPOND_MESSAGE_PAGE_LIMIT, 50);
 });
+
+
+test("un presupuesto ausente no se registra como cero", () => {
+  const snapshot=buildRespondSnapshot({contact:contact("open"),messages:[],profiles:[]});
+  assert.equal(snapshot.ven_presupuesto_compra,null);
+  assert.equal(snapshot.ven_renta_mensual_objetivo,null);
+});
+test("el presupuesto declarado como campo de Respond se mantiene", () => {
+  const snapshot=buildRespondSnapshot({contact:{...contact("open"),custom_fields:[
+    {slug:"ven_presupuesto_compra",value:2200000},{slug:"ven_renta_mensual_objetivo",value:"invalid"},
+  ]},messages:[],profiles:[]});
+  assert.equal(snapshot.ven_presupuesto_compra,2200000);
+  assert.equal(snapshot.ven_renta_mensual_objetivo,null);
+});

@@ -3,11 +3,13 @@ import { assertSupabaseEnvironment, getAdminSupabase } from "../../../lib/ejecut
 import {
   buildMissingRespondSnapshot, buildRespondSnapshot, fetchRespondContact,
   readRespondMessages, respondItems, respondPaginationNext, respondRequest,
+  respondMessageTimestamp, latestRespondRelevantMessage,
 } from "../../../lib/ejecutivo/respondSync";
 import {
   LIVE_BATCH_SIZE, LIVE_MODE, LIVE_RUN_STALE_MS, assertOpenList,
   liveListBody, livePollingEnabled, liveRunMetadata, liveSnapshot, safeListCursor,
 } from "../../../lib/ejecutivo/respondCommercialLive.mjs";
+import { commercialObservation, OBSERVATION_KEY } from "../../../lib/ejecutivo/commercialDemandSnapshot.mjs";
 import { phoneMatchDiagnostic } from "../../../lib/ejecutivo/respondOpportunityContext.mjs";
 
 export const config = { maxDuration: 240 };
@@ -66,6 +68,17 @@ async function buildBatch(admin, contacts, profiles, clients) {
       const { messages, pagesRead } = await readRespondMessages(id, 1);
       snapshot = buildRespondSnapshot({ contact, messages, profiles, existingSnapshot: previous,
         messagePagesRead: pagesRead });
+      // Observe only the already-fetched recent page. Never issue more Respond
+      // requests, mutate contacts or prevent the existing sync from completing.
+      if (process.env.COMMERCIAL_DEMAND_CAPTURE_ENABLED === "true") {
+        try {
+          const normalized = messages.map(message => ({ ...message, timestamp: respondMessageTimestamp(message) }));
+          const observation = commercialObservation(snapshot, normalized, latestRespondRelevantMessage(messages));
+          if (observation) snapshot.metadata = { ...snapshot.metadata, [OBSERVATION_KEY]: observation };
+        } catch {
+          // No raw message/error details in logs. Absence is exposed as missing coverage.
+        }
+      }
     } catch (error) {
       if (error?.public?.status !== 404) throw error;
       if (!previous) continue;
@@ -150,3 +163,4 @@ export default async function handler(req, res) {
     return res.status(503).json({ ok: false, error: "No se actualizó el lote; los datos anteriores se marcarán por antigüedad." });
   }
 }
+
