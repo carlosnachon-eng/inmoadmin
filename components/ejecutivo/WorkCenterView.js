@@ -1057,7 +1057,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
               {isUnassignedSelected && <p style={{ margin: "10px 0 0", color: brand.red, fontWeight: 900 }}>Revisión gerencial — contactos sin asignar</p>}
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {isManagerView && profile?.role_id === "admin" && !isVisualDemo && <a href="/ejecutivo/gerencia-ventas" style={ghostLinkStyle}>Ver análisis completo</a>}
+              {isManagerView && !isVisualDemo && <a href="/ejecutivo/gerencia-ventas" style={ghostLinkStyle}>Ver análisis completo</a>}
               {canRunRespondIncremental && <button onClick={runRespondIncrementalSync} disabled={syncing} style={buttonStyle}>{syncing ? "Actualizando..." : "Actualizar conversaciones"}</button>}
               {canRunRespondFullReconciliation && <button onClick={runRespondFullSync} disabled={syncing} style={secondaryButtonStyle}>{syncing ? "Procesando..." : "Reconciliar todo Respond.io"}</button>}
               {!isVisualDemo && <button onClick={() => loadData()} style={secondaryButtonStyle}>Actualizar indicadores</button>}

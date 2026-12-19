@@ -52,5 +52,11 @@ test("las rutas de identidad y decisiones quedan separadas del acceso gerencial"
   assert.match(source("pages/api/ejecutivo/respond-commercial-link.js"), /profile\.role_id !== "admin"/);
   assert.match(source("pages/api/ejecutivo/management-intervention.js"), /status === "cerrada_decision_tomada"/);
   assert.match(source("pages/api/ejecutivo/work-center.js"), /withoutReservedFinancials\(response\)/);
-  assert.match(source("pages/ejecutivo/gerencia-ventas.js"), /new Set\(\["admin"\]\)/);
+  assert.match(source("pages/ejecutivo/gerencia-ventas.js"), /new Set\(\["admin", "gerente_ventas", "consultora_negocios"\]\)/);
+  assert.match(source("pages/api/ejecutivo/gerencia-ventas.js"), /closeColumnsForRole\(profile\.role_id\)/);
+  assert.match(source("pages/api/ejecutivo/gerencia-ventas.js"), /profile\.role_id === "admin"/);
+  assert.match(source("pages/api/ejecutivo/gerencia-ventas.js"), /getServerSupabase\(token\)/);
+  assert.match(source("pages/api/ejecutivo/gerencia-ventas.js"), /if \(!profile\?\.active \|\| !ROLES\.has\(profile\.role_id\)\) return res\.status\(403\)/);
+  assert.doesNotMatch(source("pages/ejecutivo/gerencia-ventas.js"), /META_MENSUAL_NUEVA|VALIDACION_HISTORICA|304450|380000/);
+  assert.match(source("components/Layout.js"), /gerencia_ventas.*rolesPermitidos: \["admin", "gerente_ventas", "consultora_negocios"\]/);
 });
