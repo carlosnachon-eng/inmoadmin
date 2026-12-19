@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import CommercialDemandDashboard from "./CommercialDemandDashboard";
 import RespondFreshnessNotice from "../RespondFreshnessNotice";
 import Head from "next/head";
 import Layout, { brand } from "../Layout";
@@ -1072,6 +1073,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
             </Panel>
           ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime} livePanelActive={isManagerView && canUseManager}/>}
 
+          {isManagerView && profile?.role_id === "admin" && !isVisualDemo && <CommercialDemandDashboard accessToken={session?.access_token} />}
           {isManagerView && canUseManager && <ExecutiveLiveDashboard live={liveCommercial} summary={liveSummary} data={data} demo={isVisualDemo} context={commercialContext} review={clientIdentityReview} isDirection={profile?.role_id === "admin"} onConfirmLink={isVisualDemo || profile?.role_id !== "admin" ? null : confirmCommercialLink} onConfirmAppointment={isVisualDemo || profile?.role_id !== "admin" ? null : confirmCommercialAppointment} />}
           {isManagerView && profile?.role_id === "admin" && !isVisualDemo && <ClientIdentityReview review={clientIdentityReview} onDecision={decideClientIdentity} />}
 
@@ -1688,3 +1690,4 @@ function WorkDetail({ label, value }) {
 const th = { textAlign: "left", padding: "10px 8px", borderBottom: "1px solid #e5e7eb", color: "#6b7280", fontSize: 11, textTransform: "uppercase", letterSpacing: 0.4 };
 const td = { padding: "11px 8px", borderBottom: "1px solid #f3f4f6", color: "#374151", verticalAlign: "top" };
 const labelStyle = { display: "block", margin: "12px 0 5px", color: "#374151", fontSize: 12, fontWeight: 900 };
+
