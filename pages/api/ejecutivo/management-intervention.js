@@ -7,6 +7,7 @@ import {
   getServerSupabase,
   nowMxDate,
 } from "../../../lib/ejecutivo/workCenter";
+import { withoutReservedFinancials } from "../../../lib/ejecutivo/managerCommercialView.mjs";
 
 const ALLOWED_STATUS = new Set(["pendiente", "en_seguimiento", "corregida", "sin_mejora", "cerrada_decision_tomada"]);
 const ACTIVE_STATUS = ["pendiente", "en_seguimiento", "sin_mejora"];
@@ -60,8 +61,8 @@ function normalizeReason(value) {
     .replace(/\s+/g, " ");
 }
 
-function compactIndicators(summary) {
-  return {
+function compactIndicators(summary, includeFinancials = true) {
+  const indicators = {
     waitingResponses: Number(summary?.waitingResponses || 0),
     effectiveCitas: Number(summary?.effectiveCitas || 0),
     scheduledCitas: Number(summary?.appointmentStats?.scheduled || 0),
@@ -70,12 +71,14 @@ function compactIndicators(summary) {
     overdueActions: Number(summary?.overdueActions || 0),
     riskOpportunities: Number(summary?.riskOpportunities || 0),
     activeOpportunities: Number(summary?.activeOpportunities || 0),
-    pipeline: Number(summary?.pipeline || 0),
   };
+  if (includeFinancials) indicators.pipeline = Number(summary?.pipeline || 0);
+  return indicators;
 }
 
-function compareIndicators(before = {}, after = {}) {
-  const keys = ["waitingResponses", "effectiveCitas", "scheduledCitas", "pendingConfirmationCitas", "openConversations", "overdueActions", "riskOpportunities", "activeOpportunities", "pipeline"];
+function compareIndicators(before = {}, after = {}, includeFinancials = true) {
+  const keys = ["waitingResponses", "effectiveCitas", "scheduledCitas", "pendingConfirmationCitas", "openConversations", "overdueActions", "riskOpportunities", "activeOpportunities"];
+  if (includeFinancials) keys.push("pipeline");
   return Object.fromEntries(keys.map((key) => {
     const oldValue = Number(before?.[key] || 0);
     const newValue = Number(after?.[key] || 0);
@@ -88,7 +91,7 @@ function rejectInternal(res, err) {
   return res.status(500).json({ ok: false, error: "No se pudo registrar la intervención." });
 }
 
-async function advisorSnapshot({ scoped, admin, advisorProfileId }) {
+async function advisorSnapshot({ scoped, admin, advisorProfileId, includeFinancials = true }) {
   const { start, endExclusive, today } = monthBounds();
   const noData = { data: [], error: null };
 
@@ -127,7 +130,7 @@ async function advisorSnapshot({ scoped, admin, advisorProfileId }) {
     capturedAt: new Date().toISOString(),
     capturedForDate: today,
     advisorProfileId,
-    ...compactIndicators(summary),
+    ...compactIndicators(summary, includeFinancials),
     waitingResponseStats: summary.waitingResponseStats,
   };
 }
@@ -155,6 +158,7 @@ export default async function handler(req, res) {
     if (!actorProfile?.active || !["admin", "gerente_ventas"].includes(actorProfile.role_id)) {
       return res.status(403).json({ ok: false, error: "Intervención no autorizada." });
     }
+    const isDirection = actorProfile.role_id === "admin";
 
     if (req.method === "POST") {
       const { advisorProfileId, reason, agreedAction, reviewOn = null, notes = "", indicators = {} } = req.body || {};
@@ -168,9 +172,9 @@ export default async function handler(req, res) {
       if (advisorError) throw advisorError;
       if (!visibleAdvisor && actorProfile.role_id !== "admin") return res.status(403).json({ ok: false, error: "Asesor fuera del scope autorizado." });
 
-      const currentSnapshot = await advisorSnapshot({ scoped, admin, advisorProfileId });
+      const currentSnapshot = await advisorSnapshot({ scoped, admin, advisorProfileId, includeFinancials: isDirection });
       const enrichedIndicators = {
-        ...indicators,
+        ...(isDirection ? indicators : withoutReservedFinancials(indicators)),
         contextKey: indicators?.contextKey || null,
         initialSnapshot: currentSnapshot,
       };
@@ -191,7 +195,8 @@ export default async function handler(req, res) {
           : normalizeReason(item.reason) === normalizedReason
       ));
       if (duplicate) {
-        return res.status(200).json({ ok: true, duplicate: true, intervention: duplicate });
+        return res.status(200).json(isDirection ? { ok: true, duplicate: true, intervention: duplicate }
+          : withoutReservedFinancials({ ok: true, duplicate: true, intervention: duplicate }));
       }
 
       const { data: rpcResult, error } = await scoped.rpc("create_management_intervention", {
@@ -214,15 +219,18 @@ export default async function handler(req, res) {
           .limit(1)
           .maybeSingle();
         if (existingError) throw existingError;
-        if (existing) return res.status(200).json({ ok: true, duplicate: true, intervention: existing });
+        if (existing) return res.status(200).json(isDirection ? { ok: true, duplicate: true, intervention: existing }
+          : withoutReservedFinancials({ ok: true, duplicate: true, intervention: existing }));
       }
       if (error) throw error;
 
-      return res.status(200).json({ ok: true, ...rpcResult });
+      return res.status(200).json(isDirection ? { ok: true, ...rpcResult }
+        : withoutReservedFinancials({ ok: true, ...rpcResult }));
     }
 
     const { id, status, notes = "", reviewOn = null } = req.body || {};
     if (!id || !ALLOWED_STATUS.has(status)) return res.status(400).json({ ok: false, error: "Estatus no válido." });
+    if (!isDirection && status === "cerrada_decision_tomada") return res.status(403).json({ ok: false, error: "Decisión reservada a Dirección." });
 
     const { data: existing, error: existingError } = await scoped
       .from("gv_management_interventions")
@@ -231,10 +239,11 @@ export default async function handler(req, res) {
       .maybeSingle();
     if (existingError) throw existingError;
     if (!existing) return res.status(403).json({ ok: false, error: "Intervención fuera del scope autorizado." });
+    if (!isDirection && existing.status === "cerrada_decision_tomada") return res.status(403).json({ ok: false, error: "Decisión reservada a Dirección." });
 
-    const currentSnapshot = await advisorSnapshot({ scoped, admin, advisorProfileId: existing.advisor_profile_id });
+    const currentSnapshot = await advisorSnapshot({ scoped, admin, advisorProfileId: existing.advisor_profile_id, includeFinancials: isDirection });
     const initialSnapshot = existing?.indicators?.initialSnapshot || {};
-    const comparison = compareIndicators(initialSnapshot, currentSnapshot);
+    const comparison = compareIndicators(initialSnapshot, currentSnapshot, isDirection);
     const nextReviewOn = reviewOn || existing.review_on || null;
 
     const { data: rpcResult, error } = await scoped.rpc("review_management_intervention", {
@@ -246,7 +255,8 @@ export default async function handler(req, res) {
       p_comparison: comparison,
     });
     if (error) throw error;
-    return res.status(200).json({ ok: true, ...rpcResult, comparison });
+    return res.status(200).json(isDirection ? { ok: true, ...rpcResult, comparison }
+      : withoutReservedFinancials({ ok: true, ...rpcResult, comparison }));
   } catch (err) {
     if (err.statusCode === 404) return res.status(404).json({ ok: false, error: "Modulo no habilitado." });
     return rejectInternal(res, err);

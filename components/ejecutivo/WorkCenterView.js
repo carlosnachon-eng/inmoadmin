@@ -434,7 +434,7 @@ function ClientIdentityReview({ review, onDecision }) {
   </Panel>;
 }
 
-function ExecutiveLiveDashboard({ live, summary, data, demo, context, review, onConfirmLink, onConfirmAppointment }) {
+function ExecutiveLiveDashboard({ live, summary, data, demo, context, review, isDirection, onConfirmLink, onConfirmAppointment }) {
   const management = data?.managementSummary || {};
   const opportunityCount = data?.dataCoverage?.opportunities;
   const coverage = Boolean(live?.lastCompleteCycleAt) && summary?.fresh === summary?.observed && !live?.truncated;
@@ -453,9 +453,9 @@ function ExecutiveLiveDashboard({ live, summary, data, demo, context, review, on
         <Card label="Visitas solicitadas / agendadas / realizadas" value="Sin dato comparable" sub="Las citas actuales de InmoAdmin no están clasificadas de forma completa por Ventas y Rentas." />
         <Card label="Ofertas / negociaciones / cierres" value="Sin dato comparable" sub="Requieren etapa y operación comercial estructuradas." />
         <Card label="Oportunidades registradas" value={demo || !opportunityCount ? "Sin registro verificable" : opportunityCount} sub="No equivale al número real de oportunidades comerciales." />
-        <Card label="Relaciones exactas en esta muestra" value={context?.ok ? context.verifiedClientLinks : "Sin dato"} sub={context?.ok ? `${context.verifiedAppointments} con cita · ${context.verifiedOpportunities} con oportunidad · ${context.verifiedClosures} con cierre enlazado` : "No equivale a cero."} />
-        <Card label="Coincidencias exactas del ciclo" value={review?.ok ? review.auditedTotal ?? review.counts.total : context?.ok ? context.globalCandidateCount ?? "Sin dato" : "Sin dato"} sub={review?.ok ? `${review.counts.total} listadas con lectura vigente · ${review.counts.pending} pendientes · ${review.counts.confirmed} confirmadas · ${review.counts.rejected} descartadas.` : "Las coincidencias requieren confirmación humana; aún no hay lectura completa de decisiones."} />
-        <Card label="Pipeline / comisiones" value={demo || !opportunityCount || !management.pipeline ? "Sin monto verificado" : fmtMoney(management.pipeline)} sub="Sólo oportunidades con comisión estimada registrada." />
+        {isDirection && <Card label="Relaciones exactas en esta muestra" value={context?.ok ? context.verifiedClientLinks : "Sin dato"} sub={context?.ok ? `${context.verifiedAppointments} con cita · ${context.verifiedOpportunities} con oportunidad · ${context.verifiedClosures} con cierre enlazado` : "No equivale a cero."} />}
+        {isDirection && <Card label="Coincidencias exactas del ciclo" value={review?.ok ? review.auditedTotal ?? review.counts.total : context?.ok ? context.globalCandidateCount ?? "Sin dato" : "Sin dato"} sub={review?.ok ? `${review.counts.total} listadas con lectura vigente · ${review.counts.pending} pendientes · ${review.counts.confirmed} confirmadas · ${review.counts.rejected} descartadas.` : "Las coincidencias requieren confirmación humana; aún no hay lectura completa de decisiones."} />}
+        {isDirection && <Card label="Pipeline / comisiones" value={demo || !opportunityCount || !management.pipeline ? "Sin monto verificado" : fmtMoney(management.pipeline)} sub="Sólo oportunidades con comisión estimada registrada." />}
       </div>
       <Panel style={{ marginTop: 14 }}>
         <h3 style={{ margin: "0 0 6px", fontSize: 17 }}>Atender primero</h3>
@@ -473,7 +473,7 @@ function ExecutiveLiveDashboard({ live, summary, data, demo, context, review, on
       </Panel>
       <Panel style={{ marginTop: 14 }}>
         <h3 style={{ margin: "0 0 6px", fontSize: 17 }}>Negocios observados · muestra acotada</h3>
-        <p style={muted}>Lectura de hasta 20 conversaciones entre pendientes, candidatos por teléfono exacto y recientes. Las coincidencias requieren confirmación; las menciones del cliente no son oportunidades calificadas ni operaciones. Sin mensajes completos almacenados. Última lectura: {context?.readAt ? fmtDateTimeShort(context.readAt) : "no disponible"}.</p>
+        <p style={muted}>Lectura de hasta 20 conversaciones entre pendientes y recientes{isDirection ? ", además de candidatos por teléfono exacto" : ""}. Las menciones del cliente no son oportunidades calificadas ni operaciones. Sin mensajes completos almacenados. Última lectura: {context?.readAt ? fmtDateTimeShort(context.readAt) : "no disponible"}.</p>
         {!context?.ok && <p style={muted}>Contexto no disponible; no significa cero oportunidades.</p>}
         {context?.ok && !observedOpportunities.length && <p style={muted}>La muestra no aportó señales comerciales suficientes. No se interpreta como ausencia de negocios.</p>}
         <div style={{ display: "grid", gap: 8 }}>
@@ -481,8 +481,8 @@ function ExecutiveLiveDashboard({ live, summary, data, demo, context, review, on
             <strong>{row?.contactName || `Contacto ${detail.contactId}`}</strong> · {row?.assigneeName || "Responsable no verificado"} · {row?.status === "atencion_pendiente_verificada" ? "Atención pendiente verificada" : row?.status === "resuelto" ? "Atención observada" : "Estado por confirmar"}
             <div style={muted}>{evidenceText(detail.intent)} · {detail.property ? `${detail.property.code} · ${detail.property.title}` : detail.propertyCodeUnverified ? `Código ${detail.propertyCodeUnverified} sin ficha publicada verificada` : "Propiedad sin vincular"} · {evidenceText(detail.zone)} · {detail.budget ? fmtMoney(detail.budget.value) : "Presupuesto sin dato"}</div>
             <div style={muted}>Etapa: {evidenceText(detail.stage)} · Acción: {evidenceText(detail.nextAction)} · Fecha: {detail.followUpAt ? fmtDateTimeShort(detail.followUpAt) : "sin fecha confirmada"}</div>
-            <div style={muted}>{detail.appointment ? `Cita registrada: ${detail.appointment.status || "sin estado"}` : "Sin cita enlazada"} · {detail.opportunity ? `Oportunidad registrada: ${detail.opportunity.stage || "sin etapa"}` : "Sin oportunidad enlazada"} · Cobertura: {detail.coverage.replaceAll("_", " ")}</div>
-            <CommercialChain detail={detail} onConfirmLink={onConfirmLink} onConfirmAppointment={onConfirmAppointment} />
+            <div style={muted}>{isDirection ? `${detail.appointment ? `Cita registrada: ${detail.appointment.status || "sin estado"}` : "Sin cita enlazada"} · ${detail.opportunity ? `Oportunidad registrada: ${detail.opportunity.stage || "sin etapa"}` : "Sin oportunidad enlazada"}` : "Vínculos de citas y oportunidades no consultados en esta vista"} · Cobertura: {detail.coverage.replaceAll("_", " ")}</div>
+            {isDirection && <CommercialChain detail={detail} onConfirmLink={onConfirmLink} onConfirmAppointment={onConfirmAppointment} />}
             {row?.respondDeepLink && <a href={row.respondDeepLink} target="_blank" rel="noopener noreferrer">Revisar en Respond.io</a>}
           </div>; })}
         </div>
@@ -670,7 +670,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
       setData(json);
       setLastUpdatedAt(new Date().toISOString());
       setLastSyncedAt(json?.managementSummary?.respondLastSyncedAt || json?.summary?.respondLastSyncedAt || null);
-      if (isManagerView && profile.role_id === "admin"
+      if (isManagerView && canUseManager
           && (!silent || Date.now() - lastDirectReadAt.current >= 5 * 60_000)) {
         lastDirectReadAt.current = Date.now();
         try {
@@ -683,7 +683,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
           setLiveCommercial({ ok: false, error: "No se pudo consultar la actualización comercial; no asumas que no hay pendientes." });
         }
       }
-      if (isManagerView && profile.role_id === "admin"
+      if (isManagerView && canUseManager
           && (!silent || Date.now() - lastContextReadAt.current >= 15 * 60_000)) {
         lastContextReadAt.current = Date.now();
         try {
@@ -714,7 +714,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [isManagerView, isVisualDemo, profile, selectedAdvisor, session?.access_token]);
+  }, [isManagerView, isVisualDemo, canUseManager, profile, selectedAdvisor, session?.access_token]);
 
   const confirmCommercialLink = useCallback(async (detail, nextAction, followUpAt) => {
     if (!session?.access_token || profile?.role_id !== "admin") throw new Error("Confirmación no autorizada.");
@@ -1057,7 +1057,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
               {isUnassignedSelected && <p style={{ margin: "10px 0 0", color: brand.red, fontWeight: 900 }}>Revisión gerencial — contactos sin asignar</p>}
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {isManagerView && !isVisualDemo && <a href="/ejecutivo/gerencia-ventas" style={ghostLinkStyle}>Ver análisis completo</a>}
+              {isManagerView && profile?.role_id === "admin" && !isVisualDemo && <a href="/ejecutivo/gerencia-ventas" style={ghostLinkStyle}>Ver análisis completo</a>}
               {canRunRespondIncremental && <button onClick={runRespondIncrementalSync} disabled={syncing} style={buttonStyle}>{syncing ? "Actualizando..." : "Actualizar conversaciones"}</button>}
               {canRunRespondFullReconciliation && <button onClick={runRespondFullSync} disabled={syncing} style={secondaryButtonStyle}>{syncing ? "Procesando..." : "Reconciliar todo Respond.io"}</button>}
               {!isVisualDemo && <button onClick={() => loadData()} style={secondaryButtonStyle}>Actualizar indicadores</button>}
@@ -1070,12 +1070,12 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
             <Panel style={{ marginBottom: 16, borderColor: "#fde68a", background: "#fffbeb" }}>
               <strong>Demostración aislada y de solo lectura.</strong> Los nombres, conversaciones, horarios y resultados son ficticios; no representan prospectos actuales ni desempeño de asesores.
             </Panel>
-          ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime} livePanelActive={isManagerView && profile?.role_id === "admin"}/>}
+          ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime} livePanelActive={isManagerView && canUseManager}/>}
 
-          {isManagerView && profile?.role_id === "admin" && <ExecutiveLiveDashboard live={liveCommercial} summary={liveSummary} data={data} demo={isVisualDemo} context={commercialContext} review={clientIdentityReview} onConfirmLink={isVisualDemo ? null : confirmCommercialLink} onConfirmAppointment={isVisualDemo ? null : confirmCommercialAppointment} />}
+          {isManagerView && canUseManager && <ExecutiveLiveDashboard live={liveCommercial} summary={liveSummary} data={data} demo={isVisualDemo} context={commercialContext} review={clientIdentityReview} isDirection={profile?.role_id === "admin"} onConfirmLink={isVisualDemo || profile?.role_id !== "admin" ? null : confirmCommercialLink} onConfirmAppointment={isVisualDemo || profile?.role_id !== "admin" ? null : confirmCommercialAppointment} />}
           {isManagerView && profile?.role_id === "admin" && !isVisualDemo && <ClientIdentityReview review={clientIdentityReview} onDecision={decideClientIdentity} />}
 
-          {isManagerView && profile?.role_id === "admin" && liveCommercial && <details style={{ marginBottom: 16 }}><summary style={{ cursor: "pointer", fontWeight: 900, padding: "10px 0" }}>Explorar conversaciones · filtros y detalle</summary><Panel>
+          {isManagerView && canUseManager && liveCommercial && <details style={{ marginBottom: 16 }}><summary style={{ cursor: "pointer", fontWeight: 900, padding: "10px 0" }}>Explorar conversaciones · filtros y detalle</summary><Panel>
             <h2 style={{ ...h2, fontSize: 20 }}>Conversaciones actuales · Ventas y Rentas</h2>
             <p style={muted}>Actualización en servidor cada cinco minutos, por lotes. Los mensajes se muestran sólo por fecha y dirección; abre Respond.io para leer su contenido. Ninguna señal implica incumplimiento por sí sola.</p>
             {!liveCommercial.ok ? <p role="status">{liveCommercial.error}</p> : <>
@@ -1150,8 +1150,8 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
 
           {isManagerView && !selectedAdvisor && (
             <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))", gap: 16, marginBottom: 16 }}>
-              <InterventionsTable items={currentInterventions} onStatusChange={updateInterventionStatus} highlightedId={highlightedIntervention} readOnly={isVisualDemo} title="Intervenciones vigentes" emptyText="No hay intervenciones gerenciales abiertas." />
-              <InterventionsTable items={resolvedInterventions} onStatusChange={updateInterventionStatus} highlightedId={highlightedIntervention} readOnly={isVisualDemo} title="Señales resueltas · historial" emptyText="No hay señales resueltas en este periodo." />
+              <InterventionsTable items={currentInterventions} onStatusChange={updateInterventionStatus} highlightedId={highlightedIntervention} readOnly={isVisualDemo} isDirection={profile?.role_id === "admin"} title="Intervenciones vigentes" emptyText="No hay intervenciones gerenciales abiertas." />
+              <InterventionsTable items={resolvedInterventions} onStatusChange={updateInterventionStatus} highlightedId={highlightedIntervention} readOnly={isVisualDemo} isDirection={profile?.role_id === "admin"} title="Señales resueltas · historial" emptyText="No hay señales resueltas en este periodo." />
             </section>
           )}
 
@@ -1159,14 +1159,14 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
             <section style={{ marginBottom: 16 }}>
               <h2 style={{ ...h2, marginBottom: 10 }}>Indicadores generales · contexto</h2>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
-                <Card label="Meta del equipo" value={metric(management.metaEquipo, fmtMoney)} sub="Comisión nueva mensual objetivo." />
-                <Card
+                {profile?.role_id === "admin" && <Card label="Meta del equipo" value={metric(management.metaEquipo, fmtMoney)} sub="Comisión nueva mensual objetivo." />}
+                {profile?.role_id === "admin" && <Card
                   label="Cerrado nuevo"
                   value={metric(management.cerradoNuevo, fmtMoney)}
                   sub={management.closureCoverage?.pendingClassification ? `${management.closureCoverage.pendingClassification} cierre(s) del periodo atribuido(s) por vendedor textual pendiente(s) de estructurar.` : "Comisión nueva cerrada con asesor estructurado."}
                   strong={!!(management.closureCoverage?.structuredNew || management.closureCoverage?.textMatchedAdvisor)}
-                />
-                <Card label="Pipeline comisión estimada" value={!data?.dataCoverage?.opportunities ? "Sin dato verificable" : metric(management.pipeline, fmtMoney)} sub="Comisión estimada sólo en oportunidades registradas." />
+                />}
+                {profile?.role_id === "admin" && <Card label="Pipeline comisión estimada" value={!data?.dataCoverage?.opportunities ? "Sin dato verificable" : metric(management.pipeline, fmtMoney)} sub="Comisión estimada sólo en oportunidades registradas." />}
                 <Card label="Citas efectivas acumuladas" value={isVisualDemo || management.citasEquipo == null || management.citasRequeridasAcumuladas == null ? "Sin dato vigente" : `${management.citasEquipo} de ${management.citasRequeridasAcumuladas}`} sub="Realizadas vs requeridas acumuladas." />
                 <Card label="Clientes esperando respuesta" value={liveSummary ? liveSummary.pending : metric(management.clientesEsperandoRespuesta)} sub={liveSummary ? "Pendientes verificados en conversaciones con lectura reciente." : "Sin cobertura vigente no equivale a cero actividad."} />
               </div>
@@ -1192,7 +1192,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
             <Card label="Conversaciones abiertas" value={metric(summary.openConversations)} sub="Sin cobertura vigente no equivale a cero actividad." />
             <Card label="Esperando respuesta" value={metric(summary.waitingResponses)} sub="Sin cobertura vigente no equivale a cero actividad." />
             <Card label="Seguimientos vencidos" value={summary.overdueActions || 0} strong={summary.overdueActions > 0} />
-            <Card label="Pipeline comisión estimada" value={fmtMoney(summary.pipeline)} />
+            {profile?.role_id === "admin" && <Card label="Pipeline comisión estimada" value={fmtMoney(summary.pipeline)} />}
           </section>}
 
           {isManagerView && (
@@ -1209,7 +1209,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
                   ))}
                 </select>
               </div>
-              {!selectedAdvisor && <AdvisorTable advisors={data?.advisorRows || []} onPick={setSelectedAdvisor} demo={isVisualDemo} />}
+              {!selectedAdvisor && <AdvisorTable advisors={data?.advisorRows || []} onPick={setSelectedAdvisor} demo={isVisualDemo} showFinancials={profile?.role_id === "admin"} />}
             </Panel>
           )}
 
@@ -1269,7 +1269,7 @@ function PriorityGroup({ group, onView }) {
   );
 }
 
-function AdvisorTable({ advisors, onPick, demo = false }) {
+function AdvisorTable({ advisors, onPick, demo = false, showFinancials = false }) {
   return (
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 270px), 1fr))", gap: 10, marginTop: 14 }}>
       {advisors.map((row) => (
@@ -1281,7 +1281,7 @@ function AdvisorTable({ advisors, onPick, demo = false }) {
             <WorkDetail label="Esperando" value={demo ? "No conectado" : row.summary.waitingResponses ?? "Sin dato vigente"} />
             <WorkDetail label="Vencidos" value={demo ? "No conectado" : row.summary.overdueActions ?? "Sin dato vigente"} />
             <WorkDetail label="Riesgo" value={demo ? "No conectado" : row.summary.riskOpportunities ?? "Sin dato vigente"} />
-            <WorkDetail label="Pipeline" value={demo ? "No conectado" : row.summary.pipeline == null ? "Sin dato vigente" : fmtMoney(row.summary.pipeline)} />
+            {showFinancials && <WorkDetail label="Pipeline" value={demo ? "No conectado" : row.summary.pipeline == null ? "Sin dato vigente" : fmtMoney(row.summary.pipeline)} />}
           </div>
           <button onClick={() => onPick(row.isUnassigned ? "__unassigned" : row.id)} style={{ ...secondaryButtonStyle, marginTop: 12 }}>Ver cartera</button>
         </div>
@@ -1347,7 +1347,7 @@ function OperationsAttention({ items, onSupervise }) {
   );
 }
 
-function InterventionsTable({ items, onStatusChange, highlightedId, readOnly = false, title = "Seguimiento de intervenciones", emptyText = "Aún no hay intervenciones registradas." }) {
+function InterventionsTable({ items, onStatusChange, highlightedId, readOnly = false, isDirection = false, title = "Seguimiento de intervenciones", emptyText = "Aún no hay intervenciones registradas." }) {
   const todayKey = new Date().toISOString().slice(0, 10);
   const ordered = (items || []).slice().sort((a, b) => {
     const aDue = a.review_on && a.review_on <= todayKey ? 0 : 1;
@@ -1384,9 +1384,9 @@ function InterventionsTable({ items, onStatusChange, highlightedId, readOnly = f
               )}
               <InterventionComparison item={item} />
               <InterventionTimeline events={item.events || []} />
-              {!readOnly && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10 }}>
+              {!readOnly && (isDirection || item.status !== "cerrada_decision_tomada") && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10 }}>
                 <select value={item.status} onChange={(e) => onStatusChange(item.id, e.target.value)} style={{ ...inputStyle, maxWidth: 260 }}>
-                  {Object.entries(interventionStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  {Object.entries(interventionStatusLabels).filter(([value]) => isDirection || value !== "cerrada_decision_tomada").map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
                 <button onClick={() => reviewIntervention(item)} style={secondaryButtonStyle}>Registrar revisión</button>
               </div>}

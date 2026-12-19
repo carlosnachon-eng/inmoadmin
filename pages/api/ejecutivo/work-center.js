@@ -20,6 +20,7 @@ import {
 } from "../../../lib/ejecutivo/workCenter";
 import { isRespondIncrementalWorkerEnabled } from "../../../lib/ejecutivo/respondSync";
 import { resolveInterventionSignalState } from "../../../lib/ejecutivo/managementIntervention";
+import { withoutReservedFinancials } from "../../../lib/ejecutivo/managerCommercialView.mjs";
 
 function monthBounds() {
   const today = nowMxDate();
@@ -207,10 +208,9 @@ export default async function handler(req, res) {
 
     const mode = req.query.mode || "mine";
     const managerSalesScope = profile.role_id === "gerente_ventas";
-    // Preserve the existing production manager scope until the Direction-only
-    // pilot and authenticated manager access checks have been completed.
-    const managerWideScope = managerSalesScope && (process.env.VERCEL_ENV !== "production"
-      || process.env.RESPOND_RECOVERY_MANAGER_ACCESS_ENABLED === "true");
+    // Dirección aprobó supervisión de todos los asesores de Ventas/Rentas,
+    // incluidos contactos sin asignar; el filtro comercial sigue en servidor.
+    const managerWideScope = managerSalesScope;
     const targetId = req.query.target || null;
     const canManage = MANAGEMENT_ROLES.has(profile.role_id);
     const canViewManagement = canManage || profile.role_id === "consultora_negocios";
@@ -638,7 +638,7 @@ export default async function handler(req, res) {
         row.summary.waitingResponses = null;
       }
     }
-    return res.status(200).json({
+    const response = {
       ok: true,
       respondFreshness: recoveryFresh
         ? { realtime: true, notice: "Lectura incremental DEV; verificar cobertura en Respond.io", lastUpdatedAt: frozenRespond.lastUpdatedAt }
@@ -672,7 +672,8 @@ export default async function handler(req, res) {
         respondMapping: null,
         respondMigration: snapshotsMissing ? "Pendiente ejecutar la migracion de snapshots Respond.io." : null,
       },
-    });
+    };
+    return res.status(200).json(profile.role_id === "admin" ? response : withoutReservedFinancials(response));
   } catch (err) {
     if (err.statusCode === 404) return res.status(404).json({ ok: false, error: "Modulo no habilitado." });
     return rejectInternal(res, err);

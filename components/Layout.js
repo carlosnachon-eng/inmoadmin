@@ -43,7 +43,7 @@ export const nav = [
   { id: "cierres",       label: "Cierres",            icon: "📊",  link: "/cierres",            modulo: "cierres" },
   { id: "ejecutivo",     label: "Resumen Ejecutivo",  icon: "👑",  link: "/ejecutivo",          modulo: "ejecutivo" },
   { id: "mi_gerencia",   label: "Mi Gerencia",        icon: "🧭",  link: "/ejecutivo/mi-gerencia", modulo: "ejecutivo", rolesPermitidos: ["admin", "gerente_ventas", "consultora_negocios"] },
-  { id: "gerencia_ventas", label: "Gerencia Ventas",  icon: "📈",  link: "/ejecutivo/gerencia-ventas", modulo: "ejecutivo", rolesPermitidos: ["admin", "gerente_ventas", "consultora_negocios"] },
+  { id: "gerencia_ventas", label: "Gerencia Ventas",  icon: "📈",  link: "/ejecutivo/gerencia-ventas", modulo: "ejecutivo", rolesPermitidos: ["admin"] },
   { id: "firmas",        label: "Firmas",             icon: "📝",  link: "/firmas",             modulo: "firmas" },
   { id: "poliza",        label: "Póliza",             icon: "⚖️",  link: "/poliza",             modulo: "poliza" },
   { id: "dictamen",      label: "Dictamen",           icon: "📋",  link: "/dictamen",           modulo: "dictamen" },

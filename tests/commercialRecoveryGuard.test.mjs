@@ -66,7 +66,8 @@ test("full scan stays blocked; manager can view verified unassigned sales and re
   const work = readFileSync(new URL("../pages/api/ejecutivo/work-center.js", import.meta.url), "utf8");
   assert.match(work, /unassignedSnapshotsQuery = \(profile\.role_id === "admin" \|\| managerWideScope\)/);
   assert.match(work, /profile\.role_id === "admin" \|\| profile\.role_id === "consultora_negocios" \|\| managerWideScope/);
-  assert.match(work, /RESPOND_RECOVERY_MANAGER_ACCESS_ENABLED === "true"/);
+  // Dirección autorizó ahora a gerente_ventas para todos los asesores comerciales.
+  assert.match(work, /const managerWideScope = managerSalesScope;/);
   assert.match(work, /profile\.role_id !== "gerente_ventas" \|\| isVerifiedSalesRentalSnapshot\(row\)/);
   assert.match(work, /currentSalesEdges\(edgesRes\.data, today\)/);
   assert.match(work, /respondFullReconciliation: false/);
