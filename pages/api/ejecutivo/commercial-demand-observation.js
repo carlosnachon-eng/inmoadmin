@@ -1,20 +1,23 @@
 // An opt-in, Dirección-only observation pilot. Read-only in both Respond.io
 // and Supabase; no changes to the existing sync cron or sales worker.
 import { assertSupabaseEnvironment, authHeaderToken, getAdminSupabase, getServerSupabase } from "../../../lib/ejecutivo/workCenter";
-import { readRespondMessages } from "../../../lib/ejecutivo/respondSync";
+import { readRespondMessages, latestRespondRelevantMessage } from "../../../lib/ejecutivo/respondSync";
 import { LIVE_MODE, isCurrentLiveSnapshot } from "../../../lib/ejecutivo/respondCommercialLive.mjs";
 import { observeCommercialDemand, matchCommercialDemand } from "../../../lib/ejecutivo/commercialDemandObservation.mjs";
+
+import { buildCommercialReconnect, respondConversationUrl } from "../../../lib/ejecutivo/commercialReconnect.mjs";
 
 export const config = { maxDuration: 180 };
 const PAGE = 10;
 const INVENTORY_LIMIT = 1000;
-const CONTACT_COLUMNS = "respond_contact_id,respond_last_inbound_at,respond_last_synced_at,respond_conversation_status,respond_record_active,respond_blocked,sales_relevant,metadata";
+const CONTACT_COLUMNS = "respond_contact_id,respond_last_inbound_at,respond_last_outbound_at,respond_last_synced_at,respond_conversation_status,respond_record_active,respond_blocked,sales_relevant,metadata";
 const PROPERTY_COLUMNS = "public_id,titulo,tipo,operacion,precio,moneda,recamaras,estacionamientos,ciudad,colonia,status,amueblado,creditos_aceptados,descripcion,fecha_disponibilidad";
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "private, no-store");
   if (req.method !== "GET") return res.status(405).json({ ok: false });
-  if (process.env.COMMERCIAL_DEMAND_OBSERVATION_PILOT_ENABLED !== "true") return res.status(404).json({ ok: false });
+  if (process.env.COMMERCIAL_DEMAND_OBSERVATION_PILOT_ENABLED !== "true" ||
+      process.env.SUPABASE_ENVIRONMENT !== "dev" || !["preview","development"].includes(process.env.VERCEL_ENV)) return res.status(404).json({ ok: false });
   const token = authHeaderToken(req);
   if (!token) return res.status(401).json({ ok: false });
   const page = typeof req.query?.page === "undefined" ? 0 : Number(req.query.page);
@@ -54,8 +57,14 @@ export default async function handler(req, res) {
         const { messages, pagesRead } = await readRespondMessages(contact.respond_contact_id,1);
         const demand = observeCommercialDemand(messages,{now});
         const matching = matchCommercialDemand(demand,properties,{today,inventoryComplete});
+        const latest = latestRespondRelevantMessage(messages);
+        const reconnect = buildCommercialReconnect({demand,matching,messages,latest,now,
+          snapshotAt:contact.respond_last_synced_at,snapshotLastInbound:contact.respond_last_inbound_at,
+          snapshotLastOutbound:contact.respond_last_outbound_at});
+        const conversationUrl = respondConversationUrl(process.env.COMMERCIAL_DEMAND_RESPOND_WORKSPACE_ID,contact.respond_contact_id);
         observed.push({ contactId:contact.respond_contact_id, status:"observed_partial_history",
-          pagesRead, demand, matching, snapshotAt:contact.respond_last_synced_at });
+          contactName: typeof contact.metadata?.contact_name === "string" ? contact.metadata.contact_name.slice(0,100) : null,
+          conversationUrl, pagesRead, demand, matching, reconnect, snapshotAt:contact.respond_last_synced_at });
       } catch {
         observed.push({ contactId:contact.respond_contact_id, status:"read_unavailable" });
       }
