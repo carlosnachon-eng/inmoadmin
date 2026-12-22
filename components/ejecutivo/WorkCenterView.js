@@ -606,6 +606,7 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
   const [journalLoading, setJournalLoading] = useState(false);
   const [journalSaving, setJournalSaving] = useState(false);
   const [journalMessage, setJournalMessage] = useState(null);
+  const [historyContactId, setHistoryContactId] = useState("");
 
   useEffect(() => {
     if (isVisualDemo) return undefined;
@@ -666,17 +667,26 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
 
   const openContactJournal = async (contact, kind = "note") => {
     if (isVisualDemo || !canUseManager) return;
-    setContactJournal({ contact, kind, observation: "", agreedAction: "", reviewOn: "" });
+    setContactJournal({ contact, kind, observation: "", agreedAction: "", reviewOn: "", readOnly: true });
     setJournalHistory(null);
     setJournalMessage(null);
     setJournalLoading(true);
     try {
-      setJournalHistory(await loadContactJournal(contact.contactId));
+      const history = await loadContactJournal(contact.contactId);
+      setJournalHistory(history);
+      setContactJournal((current) => current ? { ...current, contact: history.contact,
+        readOnly: !history.contact.canWriteNote } : current);
     } catch (error) {
       setJournalMessage({ type: "error", text: error.message });
     } finally {
       setJournalLoading(false);
     }
+  };
+
+  const openHistoryById = async () => {
+    const contactId = historyContactId.trim();
+    if (!/^\d{1,20}$/.test(contactId) || isVisualDemo || !canUseManager) return;
+    await openContactJournal({ contactId, contactName: null, assigneeName: null, canIntervene: false }, "note");
   };
 
   const saveContactJournal = async () => {
@@ -693,11 +703,13 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "No se pudo guardar el registro.");
-      setJournalHistory(await loadContactJournal(contactJournal.contact.contactId));
+      const history = await loadContactJournal(contactJournal.contact.contactId);
+      setJournalHistory(history);
       setJournalMessage({ type: "success", text: result.duplicate
         ? "Ya existe una intervención activa para este contacto; se muestra en el historial."
         : contactJournal.kind === "note" ? "Nota ordinaria guardada." : "Intervención formal registrada." });
-      setContactJournal((current) => ({ ...current, observation: "", agreedAction: "", reviewOn: "" }));
+      setContactJournal((current) => current ? ({ ...current, contact: history.contact,
+        readOnly: !history.contact.canWriteNote, observation: "", agreedAction: "", reviewOn: "" }) : current);
       await loadData({ silent: true });
     } catch (error) {
       setJournalMessage({ type: "error", text: error.message || "No se pudo guardar el registro." });
@@ -1148,6 +1160,11 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
           {isManagerView && canUseManager && liveCommercial && <details id="conversaciones-cartera" open={Boolean(selectedAdvisor)} style={{ marginBottom: 16 }}><summary style={{ cursor: "pointer", fontWeight: 900, padding: "10px 0" }}>Explorar conversaciones · filtros y detalle{selectedAdvisor ? ` · ${selectedAdvisor === "__unassigned" ? "sin asignar" : advisorById.get(selectedAdvisor)?.name || "asesor"}` : ""}</summary><Panel>
             <h2 style={{ ...h2, fontSize: 20 }}>Conversaciones actuales · Ventas y Rentas</h2>
             <p style={muted}>Actualización en servidor cada cinco minutos, por lotes. Los mensajes se muestran sólo por fecha y dirección; abre Respond.io para leer su contenido. Ninguna señal implica incumplimiento por sí sola.</p>
+            <div style={{ display: "flex", gap: 8, alignItems: "end", flexWrap: "wrap", margin: "12px 0" }}>
+              <label>Consultar historial por Contact ID<br /><input inputMode="numeric" pattern="[0-9]*" maxLength={20} value={historyContactId} onChange={(event) => setHistoryContactId(event.target.value)} style={{ ...inputStyle, width: 190 }} /></label>
+              <button type="button" onClick={openHistoryById} disabled={!/^\d{1,20}$/.test(historyContactId.trim())} style={secondaryButtonStyle}>Abrir historial</button>
+              <span style={muted}>También funciona si la conversación comercial ya se cerró; no permite registrar nuevas acciones en ella.</span>
+            </div>
             {!liveCommercial.ok ? <p role="status">{liveCommercial.error}</p> : <>
               <p style={muted}>{liveCommercial.total} conversaciones observadas abiertas en su última lectura · {liveCommercial.fresh} con lectura reciente (hasta dos horas) · Último lote: {fmtDateTimeShort(liveCommercial.lastRun?.finished_at || liveCommercial.lastRun?.started_at)} · {liveCommercial.lastCompleteCycleAt ? `Último recorrido completo: ${fmtDateTimeShort(liveCommercial.lastCompleteCycleAt)}` : "Primer recorrido aún incompleto"}. {liveCommercial.truncated ? "La vista alcanzó su límite de 10,000 registros; revisar cobertura." : ""}</p>
               <p style={{ ...muted, fontWeight: 700 }}>
@@ -1538,8 +1555,8 @@ function ContactJournalModal({ draft, setDraft, history, loading, saving, messag
       <div role="dialog" aria-modal="true" aria-label="Registro de conversación comercial" style={{ width: "min(720px, 100%)", maxHeight: "calc(100vh - 32px)", overflowY: "auto", background: "#fff", borderRadius: 16, padding: 20 }}>
         <h2 style={{ ...h2, fontSize: 20 }}>Registro de conversación comercial</h2>
         <p style={muted}>{contact.contactName || `Contacto ${contact.contactId}`} · Contact ID {contact.contactId} · {contact.assigneeName || "Sin asesor verificado"}</p>
-        <p style={{ ...muted, marginTop: 8 }}>Este registro es interno de InmoAdmin. No envía mensajes ni modifica la conversación en Respond.io.</p>
-        <div style={{ display: "flex", gap: 8, margin: "16px 0", flexWrap: "wrap" }}>
+        <p style={{ ...muted, marginTop: 8 }}>Este registro es interno de InmoAdmin. No envía mensajes ni modifica la conversación en Respond.io. {draft.readOnly ? "La conversación no está abierta dentro del alcance comercial vigente: historial de solo lectura." : ""}</p>
+        {!draft.readOnly && <><div style={{ display: "flex", gap: 8, margin: "16px 0", flexWrap: "wrap" }}>
           <button type="button" onClick={() => set("kind", "note")} style={draft.kind === "note" ? buttonStyle : secondaryButtonStyle}>Nota ordinaria</button>
           {contact.canIntervene && <button type="button" onClick={() => set("kind", "intervention")} style={draft.kind === "intervention" ? buttonStyle : secondaryButtonStyle}>Intervención formal</button>}
         </div>
@@ -1549,11 +1566,11 @@ function ContactJournalModal({ draft, setDraft, history, loading, saving, messag
         <label style={labelStyle}>Acción acordada con el asesor {draft.kind === "intervention" ? "(obligatoria)" : "(opcional)"}</label>
         <input value={draft.agreedAction} onChange={(event) => set("agreedAction", event.target.value)} maxLength={draft.kind === "intervention" ? 220 : 500} style={inputStyle} />
         <label style={labelStyle}>Fecha de seguimiento (opcional)</label>
-        <input type="date" value={draft.reviewOn} onChange={(event) => set("reviewOn", event.target.value)} style={inputStyle} />
+        <input type="date" value={draft.reviewOn} onChange={(event) => set("reviewOn", event.target.value)} style={inputStyle} /></>}
         {message && <p role="status" style={{ color: message.type === "error" ? "#991b1b" : "#047857", fontWeight: 800 }}>{message.text}</p>}
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
           <button type="button" onClick={onClose} disabled={saving} style={secondaryButtonStyle}>Cerrar</button>
-          <button type="button" onClick={onSubmit} disabled={saving || !draft.observation.trim() || (draft.kind === "intervention" && !draft.agreedAction.trim())} style={buttonStyle}>{saving ? "Guardando..." : draft.kind === "note" ? "Guardar nota" : "Registrar intervención"}</button>
+          {!draft.readOnly && <button type="button" onClick={onSubmit} disabled={saving || !draft.observation.trim() || (draft.kind === "intervention" && !draft.agreedAction.trim())} style={buttonStyle}>{saving ? "Guardando..." : draft.kind === "note" ? "Guardar nota" : "Registrar intervención"}</button>}
         </div>
         <div style={{ borderTop: "1px solid #e5e7eb", marginTop: 20, paddingTop: 16 }}>
           <h3 style={{ ...h2, fontSize: 16 }}>Historial de este contacto</h3>

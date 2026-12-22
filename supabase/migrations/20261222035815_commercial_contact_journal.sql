@@ -21,6 +21,7 @@ grant all on public.gv_commercial_contact_notes to service_role;
 -- This focused RPC writes the existing intervention and immutable event tables atomically.
 -- It does not change the global supervision function, historical rows or Respond.io.
 create or replace function public.create_respond_management_intervention(
+  p_actor_profile_id uuid,
   p_contact_id text,
   p_advisor_profile_id uuid,
   p_reason text,
@@ -34,7 +35,7 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_actor uuid := auth.uid();
+  v_actor uuid := p_actor_profile_id;
   v_role text;
   v_contact public.gv_respond_contact_snapshots%rowtype;
   v_intervention public.gv_management_interventions%rowtype;
@@ -116,7 +117,9 @@ exception when unique_violation then
 end;
 $$;
 
-revoke all on function public.create_respond_management_intervention(text, uuid, text, text, date, text) from public, anon;
-grant execute on function public.create_respond_management_intervention(text, uuid, text, text, date, text) to authenticated, service_role;
+-- Only the server may invoke this RPC, after JWT validation and a live GET
+-- confirming the contact is still open and assigned to the snapshot advisor.
+revoke all on function public.create_respond_management_intervention(uuid, text, uuid, text, text, date, text) from public, anon, authenticated;
+grant execute on function public.create_respond_management_intervention(uuid, text, uuid, text, text, date, text) to service_role;
 
 commit;
