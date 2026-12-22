@@ -66,6 +66,7 @@ export default async function handler(req, res) {
         contactName: row.metadata?.contact_name || null,
         assigneeId: assignee?.id || null,
         assigneeName: assignee?.full_name || (row.respond_assignee_email ? "Responsable no verificado" : "Sin asignar"),
+        canIntervene: fresh && assignee?.role_id === "asesor" && assignee?.active === true,
         lastMessageDirection,
         lastMessageAt: lastMessageDirection === "entrante" ? lastInbound : lastOutbound,
         lastInboundAt: lastInbound,

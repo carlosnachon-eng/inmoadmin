@@ -434,7 +434,7 @@ function ClientIdentityReview({ review, onDecision }) {
   </Panel>;
 }
 
-function ExecutiveLiveDashboard({ live, summary, data, demo, context, review, isDirection, onConfirmLink, onConfirmAppointment }) {
+function ExecutiveLiveDashboard({ live, summary, data, demo, context, review, isDirection, onConfirmLink, onConfirmAppointment, onOpenJournal }) {
   const management = data?.managementSummary || {};
   const opportunityCount = data?.dataCoverage?.opportunities;
   const coverage = Boolean(live?.lastCompleteCycleAt) && summary?.fresh === summary?.observed && !live?.truncated;
@@ -467,7 +467,11 @@ function ExecutiveLiveDashboard({ live, summary, data, demo, context, review, is
             <div style={muted}>Evidencia: último entrante {fmtDateTimeShort(row.lastInboundAt)} sin respuesta posterior observada.</div>
             {detail && <div style={muted}>Interés: {evidenceText(detail.intent)} · Propiedad: {detail.property ? `${detail.property.code} · ${detail.property.title} (${detail.property.source.replaceAll("_", " ")})` : "Sin ficha vinculada"} · Zona: {evidenceText(detail.zone)} · Presupuesto: {detail.budget ? `${fmtMoney(detail.budget.value)} (${detail.budget.source.replaceAll("_", " ")})` : "Sin dato"} · Etapa: {evidenceText(detail.stage)}</div>}
             <div style={muted}>Siguiente acción: {detail?.nextAction ? evidenceText(detail.nextAction) : row.nextAction}{detail?.followUpAt ? ` · Fecha registrada: ${fmtDateTimeShort(detail.followUpAt)}` : " · Sin fecha confirmada"}</div>
-            {row.respondDeepLink && <a href={row.respondDeepLink} target="_blank" rel="noopener noreferrer">Revisar en Respond.io</a>}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
+              {row.respondDeepLink && <a href={row.respondDeepLink} target="_blank" rel="noopener noreferrer">Revisar en Respond.io</a>}
+              {!demo && <button onClick={() => onOpenJournal(row, "note")} style={secondaryButtonStyle}>Registrar nota</button>}
+              {!demo && row.canIntervene && <button onClick={() => onOpenJournal(row, "intervention")} style={secondaryButtonStyle}>Registrar intervención</button>}
+            </div>
           </div>; })}
         </div>
       </Panel>
@@ -597,6 +601,12 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
   const lastContextReadAt = useRef(0);
   const lastIdentityReadAt = useRef(0);
   const [highlightedIntervention, setHighlightedIntervention] = useState(null);
+  const [contactJournal, setContactJournal] = useState(null);
+  const [journalHistory, setJournalHistory] = useState(null);
+  const [journalLoading, setJournalLoading] = useState(false);
+  const [journalSaving, setJournalSaving] = useState(false);
+  const [journalMessage, setJournalMessage] = useState(null);
+  const [historyContactId, setHistoryContactId] = useState("");
 
   useEffect(() => {
     if (isVisualDemo) return undefined;
@@ -641,8 +651,80 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
   const liveSummary = useMemo(() => executiveLiveSummary(liveCommercial), [liveCommercial]);
   const visibleLiveContacts = useMemo(() => (liveCommercial?.contacts || []).filter((row) =>
     (liveStatusFilter === "todos" || row.status === liveStatusFilter)
-    && (liveAdvisorFilter === "todos" || (row.assigneeId || "__unassigned") === liveAdvisorFilter)
-  ), [liveCommercial, liveStatusFilter, liveAdvisorFilter]);
+    && ((selectedAdvisor || liveAdvisorFilter) === "todos" || !(selectedAdvisor || liveAdvisorFilter)
+      || (row.assigneeId || "__unassigned") === (selectedAdvisor || liveAdvisorFilter))
+  ), [liveCommercial, liveStatusFilter, liveAdvisorFilter, selectedAdvisor]);
+
+  const loadContactJournal = async (contactId, accessToken = session?.access_token) => {
+    if (!accessToken) throw new Error("Inicia sesión para consultar el historial.");
+    const response = await fetch(`/api/ejecutivo/respond-contact-journal?contactId=${encodeURIComponent(contactId)}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "No se pudo consultar el historial.");
+    return result;
+  };
+
+  const openContactJournal = async (contact, kind = "note") => {
+    if (isVisualDemo || !canUseManager) return;
+    setContactJournal({ contact, kind, observation: "", agreedAction: "", reviewOn: "", readOnly: true });
+    setJournalHistory(null);
+    setJournalMessage(null);
+    setJournalLoading(true);
+    try {
+      const history = await loadContactJournal(contact.contactId);
+      setJournalHistory(history);
+      setContactJournal((current) => current ? { ...current, contact: history.contact,
+        readOnly: !history.contact.canWriteNote } : current);
+    } catch (error) {
+      setJournalMessage({ type: "error", text: error.message });
+    } finally {
+      setJournalLoading(false);
+    }
+  };
+
+  const openHistoryById = async () => {
+    const contactId = historyContactId.trim();
+    if (!/^\d{1,20}$/.test(contactId) || isVisualDemo || !canUseManager) return;
+    await openContactJournal({ contactId, contactName: null, assigneeName: null, canIntervene: false }, "note");
+  };
+
+  const saveContactJournal = async () => {
+    if (!contactJournal || journalSaving || !session?.access_token) return;
+    setJournalSaving(true);
+    setJournalMessage(null);
+    try {
+      const response = await fetch("/api/ejecutivo/respond-contact-journal", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ contactId: contactJournal.contact.contactId, kind: contactJournal.kind,
+          observation: contactJournal.observation, agreedAction: contactJournal.agreedAction,
+          reviewOn: contactJournal.reviewOn || null }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "No se pudo guardar el registro.");
+      const history = await loadContactJournal(contactJournal.contact.contactId);
+      setJournalHistory(history);
+      setJournalMessage({ type: "success", text: result.duplicate
+        ? "Ya existe una intervención activa para este contacto; se muestra en el historial."
+        : contactJournal.kind === "note" ? "Nota ordinaria guardada." : "Intervención formal registrada." });
+      setContactJournal((current) => current ? ({ ...current, contact: history.contact,
+        readOnly: !history.contact.canWriteNote, observation: "", agreedAction: "", reviewOn: "" }) : current);
+      await loadData({ silent: true });
+    } catch (error) {
+      setJournalMessage({ type: "error", text: error.message || "No se pudo guardar el registro." });
+    } finally {
+      setJournalSaving(false);
+    }
+  };
+
+  const openCartera = (advisorId) => {
+    setSelectedAdvisor(advisorId);
+    setLiveAdvisorFilter(advisorId || "todos");
+    setLiveStatusFilter("todos");
+    setLiveLimit(100);
+    setTimeout(() => document.getElementById("conversaciones-cartera")?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
+  };
 
   const loadData = useCallback(async ({ silent = false, accessToken = session?.access_token } = {}) => {
     if (isVisualDemo) return;
@@ -1072,12 +1154,17 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
             </Panel>
           ) : <RespondFreshnessNotice lastUpdatedAt={data?.respondFreshness?.lastUpdatedAt} realtime={data?.respondFreshness?.realtime} livePanelActive={isManagerView && canUseManager}/>}
 
-          {isManagerView && canUseManager && <ExecutiveLiveDashboard live={liveCommercial} summary={liveSummary} data={data} demo={isVisualDemo} context={commercialContext} review={clientIdentityReview} isDirection={profile?.role_id === "admin"} onConfirmLink={isVisualDemo || profile?.role_id !== "admin" ? null : confirmCommercialLink} onConfirmAppointment={isVisualDemo || profile?.role_id !== "admin" ? null : confirmCommercialAppointment} />}
+          {isManagerView && canUseManager && <ExecutiveLiveDashboard live={liveCommercial} summary={liveSummary} data={data} demo={isVisualDemo} context={commercialContext} review={clientIdentityReview} isDirection={profile?.role_id === "admin"} onConfirmLink={isVisualDemo || profile?.role_id !== "admin" ? null : confirmCommercialLink} onConfirmAppointment={isVisualDemo || profile?.role_id !== "admin" ? null : confirmCommercialAppointment} onOpenJournal={openContactJournal} />}
           {isManagerView && profile?.role_id === "admin" && !isVisualDemo && <ClientIdentityReview review={clientIdentityReview} onDecision={decideClientIdentity} />}
 
-          {isManagerView && canUseManager && liveCommercial && <details style={{ marginBottom: 16 }}><summary style={{ cursor: "pointer", fontWeight: 900, padding: "10px 0" }}>Explorar conversaciones · filtros y detalle</summary><Panel>
+          {isManagerView && canUseManager && liveCommercial && <details id="conversaciones-cartera" open={Boolean(selectedAdvisor)} style={{ marginBottom: 16 }}><summary style={{ cursor: "pointer", fontWeight: 900, padding: "10px 0" }}>Explorar conversaciones · filtros y detalle{selectedAdvisor ? ` · ${selectedAdvisor === "__unassigned" ? "sin asignar" : advisorById.get(selectedAdvisor)?.name || "asesor"}` : ""}</summary><Panel>
             <h2 style={{ ...h2, fontSize: 20 }}>Conversaciones actuales · Ventas y Rentas</h2>
             <p style={muted}>Actualización en servidor cada cinco minutos, por lotes. Los mensajes se muestran sólo por fecha y dirección; abre Respond.io para leer su contenido. Ninguna señal implica incumplimiento por sí sola.</p>
+            <div style={{ display: "flex", gap: 8, alignItems: "end", flexWrap: "wrap", margin: "12px 0" }}>
+              <label>Consultar historial por Contact ID<br /><input inputMode="numeric" pattern="[0-9]*" maxLength={20} value={historyContactId} onChange={(event) => setHistoryContactId(event.target.value)} style={{ ...inputStyle, width: 190 }} /></label>
+              <button type="button" onClick={openHistoryById} disabled={!/^\d{1,20}$/.test(historyContactId.trim())} style={secondaryButtonStyle}>Abrir historial</button>
+              <span style={muted}>También funciona si la conversación comercial ya se cerró; no permite registrar nuevas acciones en ella.</span>
+            </div>
             {!liveCommercial.ok ? <p role="status">{liveCommercial.error}</p> : <>
               <p style={muted}>{liveCommercial.total} conversaciones observadas abiertas en su última lectura · {liveCommercial.fresh} con lectura reciente (hasta dos horas) · Último lote: {fmtDateTimeShort(liveCommercial.lastRun?.finished_at || liveCommercial.lastRun?.started_at)} · {liveCommercial.lastCompleteCycleAt ? `Último recorrido completo: ${fmtDateTimeShort(liveCommercial.lastCompleteCycleAt)}` : "Primer recorrido aún incompleto"}. {liveCommercial.truncated ? "La vista alcanzó su límite de 10,000 registros; revisar cobertura." : ""}</p>
               <p style={{ ...muted, fontWeight: 700 }}>
@@ -1089,10 +1176,13 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
                 <label>Estado <select value={liveStatusFilter} onChange={(event) => { setLiveStatusFilter(event.target.value); setLiveLimit(100); }} style={{ ...inputStyle, width: "auto" }}>
                   <option value="todos">Todos</option><option value="atencion_pendiente_verificada">Pendiente verificado</option><option value="requiere_revision">Por revisar</option><option value="datos_insuficientes">Datos insuficientes</option><option value="resuelto">Atendido</option>
                 </select></label>
-                <label>Responsable <select value={liveAdvisorFilter} onChange={(event) => { setLiveAdvisorFilter(event.target.value); setLiveLimit(100); }} style={{ ...inputStyle, width: "auto" }}>
-                  <option value="todos">Todos</option>{liveSummary?.advisors.map((advisor) => <option key={advisor.id} value={advisor.id}>{advisor.name}</option>)}
+                <label>Responsable <select value={selectedAdvisor || liveAdvisorFilter} onChange={(event) => { setSelectedAdvisor(""); setLiveAdvisorFilter(event.target.value); setLiveLimit(100); }} style={{ ...inputStyle, width: "auto" }}>
+                  <option value="todos">Todos</option><option value="__unassigned">Sin asignar</option>
+                  {selectedAdvisor && selectedAdvisor !== "__unassigned" && !liveSummary?.advisors.some((advisor) => advisor.id === selectedAdvisor) && <option value={selectedAdvisor}>{advisorById.get(selectedAdvisor)?.name || "Asesor seleccionado"}</option>}
+                  {liveSummary?.advisors.map((advisor) => <option key={advisor.id} value={advisor.id}>{advisor.name}</option>)}
                 </select></label>
               </div>
+              {selectedAdvisor && visibleLiveContacts.length === 0 && <p role="status" style={muted}>No hay conversaciones abiertas observadas para esta cartera en la lectura actual. Esto no equivale a cero clientes históricos; la lista estructurada de abajo puede tener otra cobertura.</p>}
               <div style={{ display: "grid", gap: 10 }}>
                 {visibleLiveContacts.slice(0, liveLimit).map((contact) => <div key={contact.contactId} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 12 }}>
                   <strong>{contact.contactName || `Contacto ${contact.contactId}`}</strong> · {contact.assigneeName || "Responsable no verificado"}
@@ -1101,7 +1191,11 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
                   {!contact.waitingSince && contact.lastMessageDirection === "entrante" && contact.lastInboundAt && <div style={muted}>Antigüedad del último entrante: {elapsedSince(contact.lastInboundAt)} · No se considera pendiente verificado.</div>}
                   <div><strong>{contact.status === "atencion_pendiente_verificada" ? "Atención pendiente observada" : contact.status === "resuelto" ? "Resuelto en la lectura actual" : contact.status === "requiere_revision" ? "Requiere revisión" : "Datos insuficientes"}</strong> · {contact.reason}</div>
                   <div style={muted}>Siguiente acción: {contact.nextAction}</div>
-                  {contact.respondDeepLink && <a href={contact.respondDeepLink} target="_blank" rel="noopener noreferrer">Abrir conversación en Respond.io</a>}
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>
+                    {contact.respondDeepLink && <a href={contact.respondDeepLink} target="_blank" rel="noopener noreferrer">Abrir conversación en Respond.io</a>}
+                    {!isVisualDemo && <button onClick={() => openContactJournal(contact, "note")} style={secondaryButtonStyle}>Registrar nota · historial</button>}
+                    {!isVisualDemo && contact.canIntervene && <button onClick={() => openContactJournal(contact, "intervention")} style={buttonStyle}>Registrar intervención</button>}
+                  </div>
                 </div>)}
               </div>
               {visibleLiveContacts.length > liveLimit && <button style={{ ...secondaryButtonStyle, marginTop: 12 }} onClick={() => setLiveLimit((current) => current + 100)}>Mostrar 100 más</button>}
@@ -1209,7 +1303,8 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
                   ))}
                 </select>
               </div>
-              {!selectedAdvisor && <AdvisorTable advisors={data?.advisorRows || []} onPick={setSelectedAdvisor} demo={isVisualDemo} showFinancials={profile?.role_id === "admin"} />}
+              {!selectedAdvisor && <AdvisorTable advisors={data?.advisorRows || []} onPick={openCartera} demo={isVisualDemo} showFinancials={profile?.role_id === "admin"} />}
+              {selectedAdvisor && <p role="status" style={{ ...muted, marginTop: 12 }}>Cartera seleccionada: {selectedAdvisor === "__unassigned" ? "contactos sin asignar" : advisorById.get(selectedAdvisor)?.name || "asesor"}. Conversaciones actuales visibles arriba: {visibleLiveContacts.length}. Registros de trabajo estructurados en esta vista: {scopedConsolidatedItems.length}. {scopedConsolidatedItems.length === 0 ? "Sin oportunidades o citas estructuradas para mostrar aquí; las conversaciones siguen accesibles arriba." : ""} <button onClick={() => openCartera("")} style={secondaryButtonStyle}>Ver equipo completo</button></p>}
             </Panel>
           )}
 
@@ -1245,6 +1340,9 @@ export default function WorkCenterView({ type = "advisor", demoData = null, demo
       {citaDetail && (
         <CitaModal item={citaDetail} onClose={() => setCitaDetail(null)} />
       )}
+      {contactJournal && <ContactJournalModal draft={contactJournal} setDraft={setContactJournal}
+        history={journalHistory} loading={journalLoading} saving={journalSaving} message={journalMessage}
+        onSubmit={saveContactJournal} onClose={() => setContactJournal(null)} />}
     </Layout>
   );
 }
@@ -1443,6 +1541,56 @@ function InterventionTimeline({ events }) {
             {event.notes ? <div style={{ color: "#6b7280", marginTop: 2 }}>{event.notes}</div> : null}
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+function ContactJournalModal({ draft, setDraft, history, loading, saving, message, onSubmit, onClose }) {
+  const set = (key, value) => setDraft((current) => ({ ...current, [key]: value }));
+  const contact = draft.contact;
+  const author = (id) => history?.authors?.[id] || "Autor no disponible";
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(17,24,39,.5)", display: "grid", placeItems: "center", zIndex: 2200, padding: 16 }}>
+      <div role="dialog" aria-modal="true" aria-label="Registro de conversación comercial" style={{ width: "min(720px, 100%)", maxHeight: "calc(100vh - 32px)", overflowY: "auto", background: "#fff", borderRadius: 16, padding: 20 }}>
+        <h2 style={{ ...h2, fontSize: 20 }}>Registro de conversación comercial</h2>
+        <p style={muted}>{contact.contactName || `Contacto ${contact.contactId}`} · Contact ID {contact.contactId} · {contact.assigneeName || "Sin asesor verificado"}</p>
+        <p style={{ ...muted, marginTop: 8 }}>Este registro es interno de InmoAdmin. No envía mensajes ni modifica la conversación en Respond.io. {draft.readOnly ? "La conversación no está abierta dentro del alcance comercial vigente: historial de solo lectura." : ""}</p>
+        {!draft.readOnly && <><div style={{ display: "flex", gap: 8, margin: "16px 0", flexWrap: "wrap" }}>
+          <button type="button" onClick={() => set("kind", "note")} style={draft.kind === "note" ? buttonStyle : secondaryButtonStyle}>Nota ordinaria</button>
+          {contact.canIntervene && <button type="button" onClick={() => set("kind", "intervention")} style={draft.kind === "intervention" ? buttonStyle : secondaryButtonStyle}>Intervención formal</button>}
+        </div>
+        <p style={muted}>{draft.kind === "note" ? "Documenta la observación sin abrir una intervención gerencial." : "Úsala sólo cuando acuerdes una acción gerencial concreta con un asesor verificado."}</p>
+        <label style={labelStyle}>Qué observaste</label>
+        <textarea value={draft.observation} onChange={(event) => set("observation", event.target.value)} maxLength={draft.kind === "intervention" ? 500 : 1000} rows={3} style={{ ...inputStyle, resize: "vertical" }} />
+        <label style={labelStyle}>Acción acordada con el asesor {draft.kind === "intervention" ? "(obligatoria)" : "(opcional)"}</label>
+        <input value={draft.agreedAction} onChange={(event) => set("agreedAction", event.target.value)} maxLength={draft.kind === "intervention" ? 220 : 500} style={inputStyle} />
+        <label style={labelStyle}>Fecha de seguimiento (opcional)</label>
+        <input type="date" value={draft.reviewOn} onChange={(event) => set("reviewOn", event.target.value)} style={inputStyle} /></>}
+        {message && <p role="status" style={{ color: message.type === "error" ? "#991b1b" : "#047857", fontWeight: 800 }}>{message.text}</p>}
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
+          <button type="button" onClick={onClose} disabled={saving} style={secondaryButtonStyle}>Cerrar</button>
+          {!draft.readOnly && <button type="button" onClick={onSubmit} disabled={saving || !draft.observation.trim() || (draft.kind === "intervention" && !draft.agreedAction.trim())} style={buttonStyle}>{saving ? "Guardando..." : draft.kind === "note" ? "Guardar nota" : "Registrar intervención"}</button>}
+        </div>
+        <div style={{ borderTop: "1px solid #e5e7eb", marginTop: 20, paddingTop: 16 }}>
+          <h3 style={{ ...h2, fontSize: 16 }}>Historial de este contacto</h3>
+          {loading && <p style={muted}>Cargando historial...</p>}
+          {!loading && history && !history.notes.length && !history.interventions.length && <p style={muted}>Aún no hay notas ni intervenciones registradas para este Contact ID.</p>}
+          {(history?.notes || []).map((note) => <div key={note.id} style={{ border: "1px solid #e5e7eb", borderRadius: 10, padding: 10, marginTop: 10 }}>
+            <strong>Nota ordinaria</strong> · {author(note.actor_profile_id)} · {formatDateTime(note.created_at)}
+            <div style={{ ...muted, marginTop: 6 }}>{note.observation}</div>
+            {note.agreed_action && <div style={muted}>Acción acordada: {note.agreed_action}</div>}
+            {note.review_on && <div style={muted}>Seguimiento: {note.review_on}</div>}
+          </div>)}
+          {(history?.interventions || []).map((intervention) => <div key={intervention.id} style={{ border: "1px solid #fecaca", borderRadius: 10, padding: 10, marginTop: 10 }}>
+            <strong>Intervención formal · {labelize(intervention.status)}</strong> · {author(intervention.actor_profile_id)} · {formatDateTime(intervention.created_at)}
+            <div style={{ ...muted, marginTop: 6 }}>Observación: {intervention.reason}</div>
+            {intervention.notes && intervention.notes !== intervention.reason && <div style={muted}>Contexto completo: {intervention.notes}</div>}
+            <div style={muted}>Acción acordada: {intervention.agreed_action}</div>
+            {intervention.review_on && <div style={muted}>Seguimiento: {intervention.review_on}</div>}
+            <InterventionTimeline events={(history?.events || []).filter((event) => event.intervention_id === intervention.id)} />
+          </div>)}
+        </div>
       </div>
     </div>
   );
